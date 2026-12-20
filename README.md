@@ -21,6 +21,27 @@ Public market data endpoints are used throughout, so no API keys are required.
 
 Note: Coinbase Advanced Trade public candles do not expose a native 4h granularity, so `--interval 4h` on `coinbase` maps to Coinbase's 6h bucket.
 
+## Install from npm
+
+Run it straight away with `npx`:
+
+```bash
+npx crypto-candles-cli --help
+```
+
+Or install it globally to get the `crypto-candles` command:
+
+```bash
+npm install -g crypto-candles-cli
+crypto-candles --help
+```
+
+Use it as a library in your own project:
+
+```bash
+npm install crypto-candles-cli
+```
+
 ## Quick start
 
 ```bash
