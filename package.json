@@ -39,20 +39,31 @@
     "htx"
   ],
   "dependencies": {
-    "@siebly/hyperliquid-api": "latest",
-    "binance": "latest",
-    "bybit-api": "latest",
-    "okx-api": "latest",
-    "bitget-api": "latest",
-    "kucoin-api": "latest",
-    "gateio-api": "latest",
-    "coinbase-api": "latest",
-    "@siebly/kraken-api": "latest",
-    "@siebly/htx-api": "latest"
+    "@siebly/hyperliquid-api": "^1.0.5",
+    "binance": "^3.7.0",
+    "bybit-api": "^4.9.0",
+    "okx-api": "^3.2.11",
+    "bitget-api": "^3.3.0",
+    "kucoin-api": "^2.7.0",
+    "gateio-api": "^1.7.0",
+    "coinbase-api": "^1.4.0",
+    "@siebly/kraken-api": "^1.2.0",
+    "@siebly/htx-api": "^1.1.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
     "tsx": "^4.19.0",
     "typescript": "^5.7.0"
+  },
+  "files": [
+    "dist"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/harbourlark/crypto-candles-cli.git"
+  },
+  "homepage": "https://github.com/harbourlark/crypto-candles-cli#readme",
+  "bugs": {
+    "url": "https://github.com/harbourlark/crypto-candles-cli/issues"
   }
 }
