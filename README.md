@@ -1,0 +1,83 @@
+# crypto-candles-cli
+
+Zero-config TypeScript CLI and library for downloading historical OHLCV candlesticks across Hyperliquid and 9 major centralised crypto exchanges into CSV, JSON, NDJSON, or terminal tables.
+
+Public market data endpoints are used throughout, so no API keys are required.
+
+## Supported exchanges
+
+| Exchange | CLI flag | SDK package |
+| --- | --- | --- |
+| Hyperliquid | `--exchange hyperliquid` | `@siebly/hyperliquid-api` |
+| Binance | `--exchange binance` | `binance` |
+| Bybit | `--exchange bybit` | `bybit-api` |
+| OKX | `--exchange okx` | `okx-api` |
+| Bitget | `--exchange bitget` | `bitget-api` |
+| KuCoin | `--exchange kucoin` | `kucoin-api` |
+| Gate.io | `--exchange gateio` | `gateio-api` |
+| Coinbase | `--exchange coinbase` | `coinbase-api` |
+| Kraken | `--exchange kraken` | `@siebly/kraken-api` |
+| HTX | `--exchange htx` | `@siebly/htx-api` |
+
+Note: Coinbase Advanced Trade public candles do not expose a native 4h granularity, so `--interval 4h` on `coinbase` maps to Coinbase's 6h bucket.
+
+## Quick start
+
+```bash
+npm install
+npm run build
+```
+
+Fetch the latest 24 hourly BTC candles from Hyperliquid as a terminal table:
+
+```bash
+node dist/cli.js --exchange hyperliquid --symbol BTC --interval 1h --limit 24
+```
+
+Export 100 15-minute ETH candles from OKX to CSV:
+
+```bash
+node dist/cli.js --exchange okx --symbol ETH --quote USDT --interval 15m --limit 100 --format csv --out eth-15m.csv
+```
+
+Stream NDJSON to stdout for downstream tools like `jq`:
+
+```bash
+node dist/cli.js --exchange binance --symbol SOL --interval 1h --limit 10 --format ndjson
+```
+
+## Programmatic usage
+
+```ts
+import { fetchCandles } from 'crypto-candles-cli';
+
+const candles = await fetchCandles({
+  exchange: 'hyperliquid',
+  symbol: 'ETH',
+  interval: '1h',
+  limit: 48,
+});
+
+console.log(candles.at(-1));
+```
+
+Each returned candle uses a normalised schema:
+
+```ts
+interface Candle {
+  exchange: ExchangeId;
+  symbol: string;
+  interval: CandleInterval;
+  timestamp: number;
+  isoTime: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+```
+
+## Licence
+
+MIT
