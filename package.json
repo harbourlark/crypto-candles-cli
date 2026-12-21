@@ -1,6 +1,6 @@
 {
   "name": "crypto-candles-cli",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Zero-config TypeScript CLI and library to fetch historical OHLCV candlesticks across Hyperliquid and 9 major crypto exchanges into CSV, JSON, NDJSON, or terminal tables.",
   "type": "module",
   "license": "MIT",
@@ -16,7 +16,9 @@
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
-    "start": "tsx src/cli.ts"
+    "smoke": "tsx src/smoke.ts",
+    "start": "tsx src/cli.ts",
+    "prepublishOnly": "npm run typecheck && npm run build"
   },
   "keywords": [
     "hyperliquid",
@@ -36,7 +38,12 @@
     "gateio",
     "coinbase",
     "kraken",
-    "htx"
+    "htx",
+    "hyperliquid-api",
+    "hyperliquid-sdk",
+    "crypto-exchange-api",
+    "siebly",
+    "typescript-sdk"
   ],
   "dependencies": {
     "@siebly/hyperliquid-api": "^1.0.5",
@@ -56,7 +63,13 @@
     "typescript": "^5.7.0"
   },
   "files": [
-    "dist"
+    "dist",
+    "!dist/smoke.js",
+    "!dist/smoke.d.ts",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "SECURITY.md"
   ],
   "repository": {
     "type": "git",
@@ -65,5 +78,8 @@
   "homepage": "https://github.com/harbourlark/crypto-candles-cli#readme",
   "bugs": {
     "url": "https://github.com/harbourlark/crypto-candles-cli/issues"
+  },
+  "engines": {
+    "node": ">=20.0.0"
   }
 }

@@ -1,15 +1,25 @@
-import { RestClient as HyperliquidClient } from '@siebly/hyperliquid-api';
-import { MainClient as BinanceClient } from 'binance';
-import { RestClientV5 as BybitClient } from 'bybit-api';
-import { RestClient as OkxClient } from 'okx-api';
-import { RestClientV2 as BitgetClient } from 'bitget-api';
-import { SpotClient as KucoinSpotClient } from 'kucoin-api';
-import { RestClient as GateClient } from 'gateio-api';
-import { CBAdvancedTradeClient as CoinbaseClient } from 'coinbase-api';
-import { SpotClient as KrakenSpotClient } from '@siebly/kraken-api';
-import { FuturesClient as HtxFuturesClient } from '@siebly/htx-api';
 
+import {
+  getBinanceClient,
+  getBitgetClient,
+  getBybitClient,
+  getCoinbaseClient,
+  getGateioClient,
+  getHtxClient,
+  getHyperliquidClient,
+  getKrakenClient,
+  getKucoinClient,
+  getOkxClient,
+} from './clients.js';
 import type { Candle, CandleInterval, ExchangeId, FetchCandlesOptions } from './types.js';
+import {
+  ValidationError,
+  assertAssetCode,
+  assertExchange,
+  assertInterval,
+  assertLimit,
+  assertTimeoutMs,
+} from './validation.js';
 
 const INTERVAL_MS: Record<CandleInterval, number> = {
   '1m': 60_000,
@@ -51,7 +61,7 @@ function normaliseAndSort(candles: Candle[], limit: number): Candle[] {
 }
 
 async function fetchHyperliquid(base: string, interval: CandleInterval, limit: number): Promise<Candle[]> {
-  const client = new HyperliquidClient();
+  const client = getHyperliquidClient();
   const endTime = Date.now();
   const startTime = endTime - INTERVAL_MS[interval] * (limit + 2);
   const rows = await client.getCandles({
@@ -67,7 +77,7 @@ async function fetchHyperliquid(base: string, interval: CandleInterval, limit: n
 }
 
 async function fetchBinance(base: string, quote: string, interval: CandleInterval, limit: number): Promise<Candle[]> {
-  const client = new BinanceClient();
+  const client = getBinanceClient();
   const pair = `${base}${quote}`;
   const rows = await client.getKlines({ symbol: pair, interval, limit });
   return normaliseAndSort(
@@ -77,7 +87,7 @@ async function fetchBinance(base: string, quote: string, interval: CandleInterva
 }
 
 async function fetchBybit(base: string, quote: string, interval: CandleInterval, limit: number): Promise<Candle[]> {
-  const client = new BybitClient();
+  const client = getBybitClient();
   const pair = `${base}${quote}`;
   const intervalMap: Record<CandleInterval, '1' | '5' | '15' | '60' | '240' | 'D'> = {
     '1m': '1',
@@ -100,7 +110,7 @@ async function fetchBybit(base: string, quote: string, interval: CandleInterval,
 }
 
 async function fetchOkx(base: string, quote: string, interval: CandleInterval, limit: number): Promise<Candle[]> {
-  const client = new OkxClient();
+  const client = getOkxClient();
   const instId = `${base}-${quote}`;
   const barMap: Record<CandleInterval, string> = {
     '1m': '1m',
@@ -122,7 +132,7 @@ async function fetchOkx(base: string, quote: string, interval: CandleInterval, l
 }
 
 async function fetchBitget(base: string, quote: string, interval: CandleInterval, limit: number): Promise<Candle[]> {
-  const client = new BitgetClient();
+  const client = getBitgetClient();
   const pair = `${base}${quote}`;
   const granMap: Record<CandleInterval, '1min' | '5min' | '15min' | '1h' | '4h' | '1day'> = {
     '1m': '1min',
@@ -144,7 +154,7 @@ async function fetchBitget(base: string, quote: string, interval: CandleInterval
 }
 
 async function fetchKucoin(base: string, quote: string, interval: CandleInterval, limit: number): Promise<Candle[]> {
-  const client = new KucoinSpotClient();
+  const client = getKucoinClient();
   const pair = `${base}-${quote}`;
   const typeMap: Record<CandleInterval, '1min' | '5min' | '15min' | '1hour' | '4hour' | '1day'> = {
     '1m': '1min',
@@ -169,7 +179,7 @@ async function fetchKucoin(base: string, quote: string, interval: CandleInterval
 }
 
 async function fetchGateio(base: string, quote: string, interval: CandleInterval, limit: number): Promise<Candle[]> {
-  const client = new GateClient();
+  const client = getGateioClient();
   const pair = `${base}_${quote}`;
   const rows = await client.getSpotCandles({
     currency_pair: pair,
@@ -184,7 +194,7 @@ async function fetchGateio(base: string, quote: string, interval: CandleInterval
 }
 
 async function fetchCoinbase(base: string, quote: string, interval: CandleInterval, limit: number): Promise<Candle[]> {
-  const client = new CoinbaseClient();
+  const client = getCoinbaseClient();
   const effectiveQuote = quote === 'USDT' ? 'USD' : quote;
   const productId = `${base}-${effectiveQuote}`;
   const granMap: Record<CandleInterval, 'ONE_MINUTE' | 'FIVE_MINUTE' | 'FIFTEEN_MINUTE' | 'ONE_HOUR' | 'SIX_HOUR' | 'ONE_DAY'> = {
@@ -212,7 +222,7 @@ async function fetchCoinbase(base: string, quote: string, interval: CandleInterv
 }
 
 async function fetchKraken(base: string, quote: string, interval: CandleInterval, limit: number): Promise<Candle[]> {
-  const client = new KrakenSpotClient();
+  const client = getKrakenClient();
   const effectiveQuote = quote === 'USDT' ? 'USD' : quote;
   const pair = `${base}${effectiveQuote}`;
   const intervalMap: Record<CandleInterval, 1 | 5 | 15 | 60 | 240 | 1440> = {
@@ -240,7 +250,7 @@ async function fetchKraken(base: string, quote: string, interval: CandleInterval
 }
 
 async function fetchHtx(base: string, quote: string, interval: CandleInterval, limit: number): Promise<Candle[]> {
-  const client = new HtxFuturesClient();
+  const client = getHtxClient();
   const contractCode = `${base}-${quote}`;
   const periodMap: Record<CandleInterval, '1min' | '5min' | '15min' | '60min' | '4hour' | '1day'> = {
     '1m': '1min',
@@ -261,13 +271,72 @@ async function fetchHtx(base: string, quote: string, interval: CandleInterval, l
   );
 }
 
-export async function fetchCandles(options: FetchCandlesOptions): Promise<Candle[]> {
-  const base = options.symbol.trim().toUpperCase();
-  const quote = (options.quote ?? 'USDT').trim().toUpperCase();
-  const interval = options.interval ?? '1h';
-  const limit = Math.max(1, Math.min(options.limit ?? 24, 500));
+/**
+ * Race a request against a timeout and an optional AbortSignal.
+ * The underlying SDK request is not cancellable, but the caller is released promptly.
+ */
+export function withTimeoutAndSignal<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  label: string,
+  signal?: AbortSignal,
+): Promise<T> {
+  const abortError = () =>
+    signal?.reason instanceof Error
+      ? signal.reason
+      : new Error(`${label} request aborted`);
 
-  switch (options.exchange) {
+  if (signal?.aborted) {
+    promise.catch(() => undefined);
+    return Promise.reject(abortError());
+  }
+
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(abortError());
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error(`${label} request timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(value);
+      },
+      (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      },
+    );
+  });
+}
+
+function dispatch(
+  exchange: ExchangeId,
+  base: string,
+  quote: string,
+  interval: CandleInterval,
+  limit: number,
+): Promise<Candle[]> {
+  switch (exchange) {
     case 'hyperliquid':
       return fetchHyperliquid(base, interval, limit);
     case 'binance':
@@ -288,5 +357,44 @@ export async function fetchCandles(options: FetchCandlesOptions): Promise<Candle
       return fetchKraken(base, quote, interval, limit);
     case 'htx':
       return fetchHtx(base, quote, interval, limit);
+    default: {
+      const exhaustive: never = exchange;
+      throw new ValidationError(`Unsupported exchange "${String(exhaustive)}"`);
+    }
   }
+}
+
+/**
+ * Fetch the most recent OHLCV candles for one exchange, normalised and sorted
+ * oldest first. Inputs are validated strictly and a ValidationError is thrown
+ * for bad exchange names, symbols, intervals, limits, or timeouts.
+ */
+export async function fetchCandles(options: FetchCandlesOptions = {}): Promise<Candle[]> {
+  if (options === null || typeof options !== 'object') {
+    throw new ValidationError('fetchCandles options must be an object.');
+  }
+  const exchange = assertExchange(options.exchange ?? 'hyperliquid');
+  const base = assertAssetCode(options.symbol ?? 'BTC', 'symbol').toUpperCase();
+  const quote = assertAssetCode(options.quote ?? 'USDT', 'quote').toUpperCase();
+  const interval = assertInterval(options.interval);
+  const limit = assertLimit(options.limit);
+  const timeoutMs = assertTimeoutMs(options.timeoutMs);
+  const signal = options.signal;
+  if (signal !== undefined && !(signal instanceof AbortSignal)) {
+    throw new ValidationError('signal must be an AbortSignal.');
+  }
+
+  const candles = await withTimeoutAndSignal(
+    dispatch(exchange, base, quote, interval, limit),
+    timeoutMs,
+    `${exchange} ${base} ${interval}`,
+    signal,
+  );
+
+  for (const c of candles) {
+    if (![c.open, c.high, c.low, c.close, c.volume, c.timestamp].every(Number.isFinite)) {
+      throw new Error(`${exchange} returned a candle with non-numeric values for ${c.symbol}`);
+    }
+  }
+  return candles;
 }

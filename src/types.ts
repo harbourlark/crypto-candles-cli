@@ -33,9 +33,18 @@ export interface Candle {
 }
 
 export interface FetchCandlesOptions {
-  exchange: ExchangeId;
-  symbol: string;
+  /** Exchange id. Defaults to "hyperliquid". */
+  exchange?: ExchangeId;
+  /** Base asset, e.g. BTC, ETH, kPEPE. Defaults to "BTC". */
+  symbol?: string;
+  /** Quote asset where applicable. Defaults to "USDT" (USD on Coinbase and Kraken). */
   quote?: string;
+  /** Candle interval. Defaults to "1h". */
   interval?: CandleInterval;
+  /** Number of most recent candles to return, 1..500. Defaults to 24. */
   limit?: number;
+  /** Per-request timeout in milliseconds, 500..120000. Defaults to 15000. */
+  timeoutMs?: number;
+  /** Optional AbortSignal to cancel the request. */
+  signal?: AbortSignal;
 }
