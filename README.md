@@ -21,13 +21,13 @@ All 10 active Siebly TypeScript SDKs are wired in directly:
 | Exchange | CLI flag | Market | npm package | GitHub repository |
 | --- | --- | --- | --- | --- |
 | Hyperliquid | `--exchange hyperliquid` | Perpetuals | [`@siebly/hyperliquid-api`](https://www.npmjs.com/package/@siebly/hyperliquid-api) | https://github.com/sieblyio/hyperliquid-api |
-| Binance | `--exchange binance` | Spot | [`binance`](https://www.npmjs.com/package/binance) | https://github.com/sieblyio/binance |
-| Bybit | `--exchange bybit` | Spot | [`bybit-api`](https://www.npmjs.com/package/bybit-api) | https://github.com/sieblyio/bybit-api |
-| OKX | `--exchange okx` | Spot | [`okx-api`](https://www.npmjs.com/package/okx-api) | https://github.com/sieblyio/okx-api |
-| Bitget | `--exchange bitget` | Spot | [`bitget-api`](https://www.npmjs.com/package/bitget-api) | https://github.com/sieblyio/bitget-api |
-| KuCoin | `--exchange kucoin` | Spot | [`kucoin-api`](https://www.npmjs.com/package/kucoin-api) | https://github.com/sieblyio/kucoin-api |
-| Gate.io | `--exchange gateio` | Spot | [`gateio-api`](https://www.npmjs.com/package/gateio-api) | https://github.com/sieblyio/gateio-api |
-| Coinbase | `--exchange coinbase` | Spot | [`coinbase-api`](https://www.npmjs.com/package/coinbase-api) | https://github.com/sieblyio/coinbase-api |
+| Binance | `--exchange binance` | Spot | [`binance`](https://www.npmjs.com/package/binance) | https://github.com/tiagosiebler/binance |
+| Bybit | `--exchange bybit` | Spot | [`bybit-api`](https://www.npmjs.com/package/bybit-api) | https://github.com/tiagosiebler/bybit-api |
+| OKX | `--exchange okx` | Spot | [`okx-api`](https://www.npmjs.com/package/okx-api) | https://github.com/tiagosiebler/okx-api |
+| Bitget | `--exchange bitget` | Spot | [`bitget-api`](https://www.npmjs.com/package/bitget-api) | https://github.com/tiagosiebler/bitget-api |
+| KuCoin | `--exchange kucoin` | Spot | [`kucoin-api`](https://www.npmjs.com/package/kucoin-api) | https://github.com/tiagosiebler/kucoin-api |
+| Gate.io | `--exchange gateio` | Spot | [`gateio-api`](https://www.npmjs.com/package/gateio-api) | https://github.com/tiagosiebler/gateio-api |
+| Coinbase | `--exchange coinbase` | Spot | [`coinbase-api`](https://www.npmjs.com/package/coinbase-api) | https://github.com/tiagosiebler/coinbase-api |
 | Kraken | `--exchange kraken` | Spot | [`@siebly/kraken-api`](https://www.npmjs.com/package/@siebly/kraken-api) | https://github.com/sieblyio/kraken-api |
 | HTX | `--exchange htx` | USDT linear perpetuals | [`@siebly/htx-api`](https://www.npmjs.com/package/@siebly/htx-api) | https://github.com/sieblyio/htx-api |
 
