@@ -12,6 +12,7 @@ cd crypto-candles-cli
 npm install
 npm run typecheck
 npm run build
+npm test
 npm run smoke
 ```
 

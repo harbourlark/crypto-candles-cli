@@ -1,6 +1,6 @@
 # crypto-candles-cli
 
-Zero-config TypeScript CLI and library for downloading historical OHLCV candlesticks across **Hyperliquid** and 9 major crypto exchanges, exported as CSV, JSON, NDJSON, or terminal tables.
+Zero-config TypeScript CLI and library for downloading historical OHLCV candlesticks across **Hyperliquid** and 9 major crypto exchanges, exported as CSV, JSON, NDJSON, or terminal tables. Version 0.2.0 adds built-in candle analytics (period return, range, max drawdown, VWAP, realised volatility, ATR) and a `compare` command that lines up the same symbol across exchanges.
 
 It is built on the typed [Siebly](https://siebly.io) Node.js and TypeScript exchange SDKs ([siebly.com](https://siebly.com), [docs.siebly.com](https://docs.siebly.com/), [Hyperliquid SDK docs](https://docs.siebly.com/hyperliquid/)). Every candle request goes through a Siebly SDK, so there are no API keys to manage, no hardcoded exchange URLs, and no hand-written REST or signing code to maintain.
 
@@ -12,6 +12,10 @@ It is built on the typed [Siebly](https://siebly.io) Node.js and TypeScript exch
 - Strict input validation for exchange names, symbols, quote assets, intervals, limits, timeouts, and output formats, with clear error messages.
 - Per-request timeouts (`timeoutMs`, `--timeout`) and `AbortSignal` cancellation support.
 - Output formats: terminal table, CSV, JSON, and NDJSON for piping into `jq`, pandas, or a database loader.
+- Pure, zero-network analytics module, available as `crypto-candles-cli/analytics` and re-exported from the main entry point.
+- `--stats` flag (or `stats` subcommand) prints an analytics summary next to the candles, or inside the JSON output with `--json`.
+- `compare <symbol>` fetches candles concurrently from several exchanges through the Siebly SDKs and prints latest close, period return, deviation from the median in basis points, VWAP, annualised volatility, and volume per exchange, plus the close spread in bps.
+- Deterministic unit tests on Node's built-in test runner (`npm test`).
 - Hardened CLI: `--flag value` and `--flag=value` syntax, `-v`/`--version`, `-h`/`--help`, reliable `npx` and symlink invocation, and exit code `2` for usage errors.
 
 ## Supported exchanges and SDKs
@@ -80,6 +84,8 @@ crypto-candles [options]
 | `-f, --format <fmt>` | `table`, `csv`, `json`, `ndjson` | `table` |
 | `-o, --out <path>` | Write output to a file instead of stdout | stdout |
 | `-t, --timeout <ms>` | Per-request timeout, 500 to 120000 ms | `15000` |
+| `--stats` | Print a candle analytics summary after the candles (inside the JSON with `--format json` or `--json`) | off |
+| `--json` | Shorthand for `--format json` | off |
 | `--list-exchanges` | Print supported exchanges and exit | |
 | `-v, --version` | Print the version and exit | |
 | `-h, --help` | Show help and exit | |
@@ -106,6 +112,18 @@ Stream NDJSON to stdout for downstream tools such as `jq`:
 crypto-candles --exchange binance --symbol SOL --interval 1h --limit 10 --format ndjson | jq -c '.close'
 ```
 
+Print hourly BTC candles from Binance with an analytics summary:
+
+```bash
+crypto-candles --exchange binance --symbol BTC --interval 1h --limit 48 --stats
+```
+
+Get the same summary as JSON, using the `stats` subcommand:
+
+```bash
+crypto-candles stats --exchange hyperliquid --symbol ETH --limit 24 --json
+```
+
 Use a shorter timeout on a slow connection:
 
 ```bash
@@ -121,6 +139,97 @@ npm install
 npm run build
 node dist/cli.js --exchange hyperliquid --symbol BTC
 ```
+
+## Cross-exchange comparison
+
+```bash
+crypto-candles compare [symbol] [options]
+```
+
+`compare` requests candles from each selected exchange concurrently through the Siebly SDKs. Exchanges that fail or time out are listed under "Unavailable" and the rest are still compared. If no exchange returns candles, the command exits with code `1`.
+
+| Option | Description | Default |
+| --- | --- | --- |
+| `[symbol]` | Base asset, positional or via `-s, --symbol` | `BTC` |
+| `--exchanges <list>` | Comma-separated exchange ids | all 10 |
+| `-q, --quote <quote>` | Quote asset where applicable | `USDT` (USD on Coinbase and Kraken) |
+| `-i, --interval <tf>` | Candle interval | `1h` |
+| `-l, --limit <n>` | Candles per exchange, 1 to 500 | `24` |
+| `-t, --timeout <ms>` | Per-request timeout per exchange | `15000` |
+| `--json` | Print the comparison as JSON (includes momentum ranking and failures) | table |
+| `-o, --out <path>` | Write output to a file | stdout |
+
+```bash
+crypto-candles compare BTC --exchanges hyperliquid,binance,okx,kraken --interval 1h --limit 24
+crypto-candles compare ETH --limit 48 --json
+```
+
+Example table output:
+
+```text
+COMPARE BTC 1h x12 across 3 exchange(s)
+EXCHANGE     | COUNT |     LAST CLOSE |   RETURN % |  VS MEDIAN BPS |           VWAP |  ANN. VOL % |     TOTAL VOLUME
+---------------------------------------------------------------------------------------------------------------------
+hyperliquid  |    12 |     45786.0000 |     +1.220 |           0.00 |     45067.5812 |       37.74 |         25480.19
+okx          |    12 |     45793.4000 |     +1.210 |          +1.62 |     45197.4693 |       37.72 |          3353.26
+kraken       |    12 |     45738.3000 |     +1.218 |         -10.42 |     45044.1265 |       37.34 |          2156.20
+
+Highest close: okx 45793.4000   Lowest close: kraken 45738.3000   Median: 45786.0000
+Spread: 55.1000 (12.03 bps)
+Momentum rank (return %): 1. hyperliquid +1.220%  2. kraken +1.218%  3. okx +1.210%
+```
+
+Volume units differ between exchanges and market types (base asset on spot markets, contracts or base asset on perpetuals), so compare volumes within an exchange rather than across exchanges.
+
+## Candle analytics
+
+The analytics module is pure TypeScript with no network calls. It works on any array of normalised `Candle` objects, oldest or newest first (it sorts by timestamp internally).
+
+```ts
+import { fetchCandles } from 'crypto-candles-cli';
+import {
+  computeAtr,
+  computeCandleStats,
+  rankCandleMomentum,
+  summariseCrossExchangeCandles,
+} from 'crypto-candles-cli/analytics';
+
+const btc = await fetchCandles({ exchange: 'hyperliquid', symbol: 'BTC', interval: '1h', limit: 100 });
+const stats = computeCandleStats(btc);
+console.log(stats.periodReturnPct, stats.maxDrawdownPct, stats.vwap, stats.realisedVolatilityAnnualised);
+
+const atr = computeAtr(btc, 14);
+console.log(atr.atr, atr.atrPct);
+```
+
+| Function | Returns |
+| --- | --- |
+| `computeCandleStats(candles)` | Period return %, highest high, lowest low, range, max drawdown %, total and average volume, VWAP (volume-weighted typical price), per-bar and annualised realised volatility (log-return standard deviation), and bullish, bearish, and flat bar counts. |
+| `computeAtr(candles, period?)` | Average True Range with Wilder smoothing (default period 14), ATR as a percentage of the latest close, and the ATR series. |
+| `trueRange(candle, previous?)` | True range of one candle against the previous close. |
+| `summariseCrossExchangeCandles(seriesByExchange)` | Per-exchange latest close, period return, VWAP, volatility, volume, and deviation from the median close in bps, plus highest and lowest close and the spread in bps. Empty series are skipped. |
+| `rankCandleMomentum(seriesBySymbolOrExchange)` | Series ranked by period return % and by volatility-adjusted return (return divided by per-bar volatility). |
+
+Compare and rank several exchanges in code:
+
+```ts
+import { fetchCandles, type Candle, type ExchangeId } from 'crypto-candles-cli';
+import { rankCandleMomentum, summariseCrossExchangeCandles } from 'crypto-candles-cli/analytics';
+
+const exchanges: ExchangeId[] = ['hyperliquid', 'binance', 'okx', 'kraken'];
+const series: Partial<Record<ExchangeId, Candle[]>> = {};
+
+await Promise.all(
+  exchanges.map(async (exchange) => {
+    series[exchange] = await fetchCandles({ exchange, symbol: 'BTC', interval: '1h', limit: 24 });
+  }),
+);
+
+console.log(summariseCrossExchangeCandles(series).spreadBps);
+console.log(rankCandleMomentum(series).byReturn);
+```
+
+The analytics functions are also exported from the main `crypto-candles-cli` entry point. The Siebly SDK reference for each exchange is on [docs.siebly.com](https://docs.siebly.com/), including the [Hyperliquid TypeScript SDK guide](https://docs.siebly.com/hyperliquid/).
 
 ## Programmatic usage
 
@@ -180,16 +289,24 @@ interface Candle {
 }
 ```
 
-Library exports include `fetchCandles`, `formatCandles`, `resetExchangeClients`, the `EXCHANGES` and `INTERVALS` lists, `ValidationError`, and the validation helpers.
+Library exports include `fetchCandles`, `formatCandles`, `resetExchangeClients`, the analytics functions (`computeCandleStats`, `computeAtr`, `summariseCrossExchangeCandles`, `rankCandleMomentum`), the `EXCHANGES` and `INTERVALS` lists, `ValidationError`, and the validation helpers.
 
 ## Live verification
 
-Run the zero-key mainnet smoke test. It fetches live BTC candles from all 10 exchanges, checks validation, timeouts, abort handling, client cache reuse, formatters, and CLI behaviour (including symlink invocation):
+Run the unit tests (deterministic, no network):
+
+```bash
+npm test
+```
+
+Run the zero-key mainnet smoke test. It fetches live BTC candles from all 10 exchanges, runs the analytics functions on the live data, checks validation, timeouts, abort handling, client cache reuse, formatters, and CLI behaviour (including `--stats`, `compare`, and symlink invocation):
 
 ```bash
 npm run typecheck
 npm run build
+npm test
 npm run smoke
+node dist/cli.js compare BTC --exchanges hyperliquid,okx,kraken --limit 12
 ```
 
 ## Notes on API keys

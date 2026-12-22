@@ -2,7 +2,14 @@
 import { realpathSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { EXCHANGES, INTERVALS, fetchCandles, formatCandles } from './index.js';
-import type { CandleInterval, ExchangeId, OutputFormat } from './index.js';
+import type { Candle, CandleInterval, ExchangeId, OutputFormat } from './index.js';
+import {
+  computeAtr,
+  computeCandleStats,
+  rankCandleMomentum,
+  summariseCrossExchangeCandles,
+} from './analytics.js';
+import type { CandleStats, CrossExchangeCandleSummary, MomentumRankingResult } from './analytics.js';
 import {
   DEFAULT_TIMEOUT_MS,
   ValidationError,
@@ -37,6 +44,8 @@ function printHelp(): void {
 
 Usage:
   crypto-candles --exchange <name> --symbol <base> [options]
+  crypto-candles stats [options]                 Same as --stats
+  crypto-candles compare [symbol] [options]      Compare one symbol across exchanges
 
 Options:
   -e, --exchange <name>    Exchange id (default: hyperliquid)
@@ -48,9 +57,21 @@ Options:
   -f, --format <fmt>       Output format: table, csv, json, ndjson (default: table)
   -o, --out <path>         Write output to file instead of stdout
   -t, --timeout <ms>       Per-request timeout in milliseconds, 500..120000 (default: ${DEFAULT_TIMEOUT_MS})
+      --stats              Print a candle analytics summary (return, range, drawdown, VWAP, volatility, ATR)
+      --json               Shorthand for --format json
       --list-exchanges     Print supported exchanges and exit
   -v, --version            Print the version and exit
   -h, --help               Show this help message
+
+compare options:
+  [symbol]                 Base asset symbol (positional, or -s/--symbol). Default: BTC
+      --exchanges <list>   Comma-separated exchange ids (default: all 10)
+  -q, --quote <quote>      Quote currency where applicable
+  -i, --interval <tf>      Candle interval (default: 1h)
+  -l, --limit <n>          Number of candles per exchange (default: 24)
+  -t, --timeout <ms>       Per-request timeout per exchange
+      --json               Print the comparison as JSON instead of a table
+  -o, --out <path>         Write output to file instead of stdout
 
 Flags accept both "--flag value" and "--flag=value" forms.
 Invalid flags or values exit with code 2; request failures exit with code 1.
@@ -58,6 +79,8 @@ Invalid flags or values exit with code 2; request failures exit with code 1.
 Examples:
   crypto-candles --exchange hyperliquid --symbol BTC --interval 1h --limit 24
   crypto-candles --exchange=okx --symbol=ETH --format=csv --out=eth-15m.csv
+  crypto-candles --exchange binance --symbol SOL --limit 48 --stats
+  crypto-candles compare BTC --exchanges hyperliquid,binance,okx,kraken --interval 1h --limit 24
   npx crypto-candles-cli -e binance -s SOL -f ndjson --timeout 8000
 `);
 }
@@ -74,6 +97,20 @@ interface ParsedCliArgs {
   help: boolean;
   version: boolean;
   listExchanges: boolean;
+  stats: boolean;
+  json: boolean;
+}
+
+interface ParsedCompareArgs {
+  symbol: string;
+  quote: string;
+  exchanges: ExchangeId[];
+  interval: CandleInterval;
+  limit: number;
+  timeoutMs: number;
+  json: boolean;
+  outPath?: string;
+  help: boolean;
 }
 
 const VALUE_FLAGS: Record<string, string> = {
@@ -95,6 +132,26 @@ const VALUE_FLAGS: Record<string, string> = {
   '--timeout': '--timeout',
 };
 
+const COMPARE_VALUE_FLAGS: Record<string, string> = {
+  '--exchanges': '--exchanges',
+  '-e': '--exchanges',
+  '--exchange': '--exchanges',
+  '-s': '--symbol',
+  '--symbol': '--symbol',
+  '-q': '--quote',
+  '--quote': '--quote',
+  '-i': '--interval',
+  '--interval': '--interval',
+  '-l': '--limit',
+  '--limit': '--limit',
+  '-t': '--timeout',
+  '--timeout': '--timeout',
+  '-o': '--out',
+  '--out': '--out',
+  '-f': '--format',
+  '--format': '--format',
+};
+
 function asUsage<T>(fn: () => T): T {
   try {
     return fn();
@@ -104,29 +161,36 @@ function asUsage<T>(fn: () => T): T {
   }
 }
 
-export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
+interface TokenScan {
+  values: Record<string, string>;
+  booleans: Set<string>;
+  positionals: string[];
+}
+
+function scanTokens(
+  argv: readonly string[],
+  valueFlags: Record<string, string>,
+  booleanFlags: Record<string, string>,
+  allowPositionals: boolean,
+): TokenScan {
   const values: Record<string, string> = {};
-  let help = false;
-  let version = false;
-  let listExchanges = false;
+  const booleans = new Set<string>();
+  const positionals: string[] = [];
 
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
 
-    if (token === '-h' || token === '--help') {
-      help = true;
-      continue;
-    }
-    if (token === '-v' || token === '--version') {
-      version = true;
-      continue;
-    }
-    if (token === '--list-exchanges') {
-      listExchanges = true;
+    const boolFlag = booleanFlags[token];
+    if (boolFlag) {
+      booleans.add(boolFlag);
       continue;
     }
 
     if (!token.startsWith('-') || token === '-') {
+      if (allowPositionals) {
+        positionals.push(token);
+        continue;
+      }
       throw new CliUsageError(
         `Unexpected positional argument "${token}". Run with --help for usage.`,
       );
@@ -134,7 +198,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
 
     const eqIdx = token.indexOf('=');
     const rawFlag = eqIdx === -1 ? token : token.slice(0, eqIdx);
-    const flag = VALUE_FLAGS[rawFlag];
+    const flag = valueFlags[rawFlag];
     if (!flag) {
       throw new CliUsageError(`Unknown flag "${rawFlag}". Run with --help for usage.`);
     }
@@ -157,22 +221,282 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     values[flag] = value;
   }
 
-  return asUsage(() => ({
-    exchange: values['--exchange'] !== undefined ? assertExchange(values['--exchange']) : 'hyperliquid',
-    symbol: values['--symbol'] !== undefined ? assertAssetCode(values['--symbol'], 'symbol') : 'BTC',
-    quote: values['--quote'] !== undefined ? assertAssetCode(values['--quote'], 'quote') : 'USDT',
-    interval: assertInterval(values['--interval']),
-    limit: assertLimit(values['--limit']),
-    format: values['--format'] !== undefined ? assertOutputFormat(values['--format']) : 'table',
-    outPath: values['--out'],
-    timeoutMs: assertTimeoutMs(values['--timeout']),
-    help,
-    version,
-    listExchanges,
-  }));
+  return { values, booleans, positionals };
 }
 
-export async function runCli(argv: readonly string[]): Promise<void> {
+const BOOLEAN_FLAGS: Record<string, string> = {
+  '-h': 'help',
+  '--help': 'help',
+  '-v': 'version',
+  '--version': 'version',
+  '--list-exchanges': 'listExchanges',
+  '--stats': 'stats',
+  '--json': 'json',
+};
+
+export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
+  let args = argv;
+  let statsSubcommand = false;
+  if (args[0] === 'stats') {
+    statsSubcommand = true;
+    args = args.slice(1);
+  }
+
+  const { values, booleans } = scanTokens(args, VALUE_FLAGS, BOOLEAN_FLAGS, false);
+  const json = booleans.has('json');
+
+  return asUsage(() => {
+    let format: OutputFormat = values['--format'] !== undefined ? assertOutputFormat(values['--format']) : 'table';
+    if (json) {
+      if (values['--format'] !== undefined && format !== 'json') {
+        throw new CliUsageError(`--json cannot be combined with --format ${format}.`);
+      }
+      format = 'json';
+    }
+    return {
+      exchange: values['--exchange'] !== undefined ? assertExchange(values['--exchange']) : 'hyperliquid',
+      symbol: values['--symbol'] !== undefined ? assertAssetCode(values['--symbol'], 'symbol') : 'BTC',
+      quote: values['--quote'] !== undefined ? assertAssetCode(values['--quote'], 'quote') : 'USDT',
+      interval: assertInterval(values['--interval']),
+      limit: assertLimit(values['--limit']),
+      format,
+      outPath: values['--out'],
+      timeoutMs: assertTimeoutMs(values['--timeout']),
+      help: booleans.has('help'),
+      version: booleans.has('version'),
+      listExchanges: booleans.has('listExchanges'),
+      stats: statsSubcommand || booleans.has('stats'),
+      json,
+    };
+  });
+}
+
+function parseExchangeList(raw: string | undefined): ExchangeId[] {
+  if (raw === undefined) return [...EXCHANGES];
+  const ids = raw
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+    .map((part) => assertExchange(part));
+  if (ids.length === 0) {
+    throw new ValidationError('--exchanges must list at least one exchange.');
+  }
+  return [...new Set(ids)];
+}
+
+export function parseCompareArgs(argv: readonly string[]): ParsedCompareArgs {
+  const { values, booleans, positionals } = scanTokens(argv, COMPARE_VALUE_FLAGS, BOOLEAN_FLAGS, true);
+  if (positionals.length > 1) {
+    throw new CliUsageError(`Unexpected positional argument "${positionals[1]}". Run with --help for usage.`);
+  }
+  if (positionals.length === 1 && values['--symbol'] !== undefined) {
+    throw new CliUsageError('Provide the symbol either positionally or with --symbol, not both.');
+  }
+
+  return asUsage(() => {
+    if (values['--format'] !== undefined && assertOutputFormat(values['--format']) !== 'json' && !booleans.has('json')) {
+      if (values['--format'] !== 'table') {
+        throw new CliUsageError('compare supports table output or JSON (--json).');
+      }
+    }
+    const rawSymbol = positionals[0] ?? values['--symbol'];
+    const json =
+      booleans.has('json') ||
+      (values['--format'] !== undefined && assertOutputFormat(values['--format']) === 'json');
+    return {
+      symbol: rawSymbol !== undefined ? assertAssetCode(rawSymbol, 'symbol') : 'BTC',
+      quote: values['--quote'] !== undefined ? assertAssetCode(values['--quote'], 'quote') : 'USDT',
+      exchanges: parseExchangeList(values['--exchanges']),
+      interval: assertInterval(values['--interval']),
+      limit: assertLimit(values['--limit']),
+      timeoutMs: assertTimeoutMs(values['--timeout']),
+      json,
+      outPath: values['--out'],
+      help: booleans.has('help'),
+    };
+  });
+}
+
+function fmt(n: number, digits = 4): string {
+  if (!Number.isFinite(n)) return 'n/a';
+  const abs = Math.abs(n);
+  if (abs !== 0 && (abs >= 1e9 || abs < 1e-4)) return n.toExponential(4);
+  return n.toFixed(digits);
+}
+
+function signed(n: number, digits = 4): string {
+  return `${n > 0 ? '+' : ''}${fmt(n, digits)}`;
+}
+
+/** Render candle statistics and ATR as an aligned text block. */
+export function formatStatsSummary(candles: readonly Candle[], atrPeriod = 14): string {
+  const s: CandleStats = computeCandleStats(candles);
+  const atr = computeAtr(candles, atrPeriod);
+  const rows: Array<[string, string]> = [
+    ['Candles', String(s.count)],
+    ['Period', `${s.firstTime} to ${s.lastTime}`],
+    ['First open', fmt(s.firstOpen)],
+    ['Last close', fmt(s.lastClose)],
+    ['Period return %', signed(s.periodReturnPct)],
+    ['Highest high', fmt(s.highestHigh)],
+    ['Lowest low', fmt(s.lowestLow)],
+    ['Range', `${fmt(s.range)} (${fmt(s.rangePct, 2)}%)`],
+    ['Max drawdown %', fmt(s.maxDrawdownPct)],
+    ['Total volume', fmt(s.totalVolume)],
+    ['Average volume', fmt(s.averageVolume)],
+    ['VWAP (typical)', fmt(s.vwap)],
+    ['Realised vol / bar', fmt(s.realisedVolatilityPerBar * 100) + '%'],
+    ['Realised vol annual.', fmt(s.realisedVolatilityAnnualised * 100, 2) + '%'],
+    [`ATR(${atr.period}) Wilder`, `${fmt(atr.atr)} (${fmt(atr.atrPct, 2)}%)`],
+    ['Bull / bear / flat', `${s.bullishBars} / ${s.bearishBars} / ${s.flatBars}`],
+  ];
+  const width = Math.max(...rows.map(([k]) => k.length));
+  const title = `STATS ${s.exchange} ${s.symbol} ${s.interval}`;
+  return [title, '-'.repeat(Math.max(title.length, width + 24)), ...rows.map(([k, v]) => `${k.padEnd(width)}  ${v}`)].join('\n');
+}
+
+export interface CompareFailure {
+  exchange: ExchangeId;
+  error: string;
+}
+
+export interface CompareResult {
+  symbol: string;
+  interval: CandleInterval;
+  limit: number;
+  comparison: CrossExchangeCandleSummary;
+  momentum: MomentumRankingResult;
+  failures: CompareFailure[];
+}
+
+/** Render a cross-exchange comparison as a text table. */
+export function formatCompareTable(result: CompareResult): string {
+  const c = result.comparison;
+  const header = [
+    'EXCHANGE'.padEnd(12),
+    'COUNT'.padStart(5),
+    'LAST CLOSE'.padStart(14),
+    'RETURN %'.padStart(10),
+    'VS MEDIAN BPS'.padStart(14),
+    'VWAP'.padStart(14),
+    'ANN. VOL %'.padStart(11),
+    'TOTAL VOLUME'.padStart(16),
+  ].join(' | ');
+  const rows = c.exchanges.map((e) =>
+    [
+      e.exchange.padEnd(12),
+      String(e.count).padStart(5),
+      fmt(e.latestClose).padStart(14),
+      signed(e.periodReturnPct, 3).padStart(10),
+      signed(e.deviationFromMedianBps, 2).padStart(14),
+      fmt(e.vwap).padStart(14),
+      fmt(e.realisedVolatilityAnnualised * 100, 2).padStart(11),
+      fmt(e.totalVolume, 2).padStart(16),
+    ].join(' | '),
+  );
+  const lines = [
+    `COMPARE ${result.symbol} ${result.interval} x${result.limit} across ${c.comparedExchanges} exchange(s)`,
+    header,
+    '-'.repeat(header.length),
+    ...rows,
+    '',
+    `Highest close: ${c.highestClose.exchange} ${fmt(c.highestClose.close)}   Lowest close: ${c.lowestClose.exchange} ${fmt(c.lowestClose.close)}   Median: ${fmt(c.medianClose)}`,
+    `Spread: ${fmt(c.spread)} (${fmt(c.spreadBps, 2)} bps)`,
+    `Momentum rank (return %): ${result.momentum.byReturn.map((m) => `${m.rank}. ${m.key} ${signed(m.periodReturnPct, 3)}%`).join('  ')}`,
+  ];
+  if (result.failures.length > 0) {
+    lines.push('', 'Unavailable:');
+    for (const f of result.failures) lines.push(`  ${f.exchange}: ${f.error}`);
+  }
+  return lines.join('\n');
+}
+
+function emit(output: string, outPath: string | undefined, label: string): void {
+  if (outPath) {
+    writeFileSync(outPath, output + '\n', 'utf8');
+    console.error(`Wrote ${label} to ${outPath}`);
+  } else {
+    console.log(output);
+  }
+}
+
+async function withAbortSignals<T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const onSigint = () => controller.abort(new Error('Interrupted'));
+  process.once('SIGINT', onSigint);
+  process.once('SIGTERM', onSigint);
+  try {
+    return await fn(controller.signal);
+  } finally {
+    process.removeListener('SIGINT', onSigint);
+    process.removeListener('SIGTERM', onSigint);
+  }
+}
+
+async function runCompare(argv: readonly string[]): Promise<void> {
+  const parsed = parseCompareArgs(argv);
+  if (parsed.help) {
+    printHelp();
+    return;
+  }
+
+  const settled = await withAbortSignals((signal) =>
+    Promise.allSettled(
+      parsed.exchanges.map((exchange) =>
+        fetchCandles({
+          exchange,
+          symbol: parsed.symbol,
+          quote: parsed.quote,
+          interval: parsed.interval,
+          limit: parsed.limit,
+          timeoutMs: parsed.timeoutMs,
+          signal,
+        }),
+      ),
+    ),
+  );
+
+  const seriesByExchange: Partial<Record<ExchangeId, Candle[]>> = {};
+  const failures: CompareFailure[] = [];
+  settled.forEach((outcome, i) => {
+    const exchange = parsed.exchanges[i];
+    if (outcome.status === 'fulfilled' && outcome.value.length > 0) {
+      seriesByExchange[exchange] = outcome.value;
+    } else {
+      const error =
+        outcome.status === 'rejected'
+          ? outcome.reason instanceof Error
+            ? outcome.reason.message
+            : String(outcome.reason)
+          : 'no candles returned';
+      failures.push({ exchange, error });
+    }
+  });
+
+  if (Object.keys(seriesByExchange).length === 0) {
+    throw new Error(
+      `No exchange returned candles for ${parsed.symbol}. ${failures.map((f) => `${f.exchange}: ${f.error}`).join('; ')}`,
+    );
+  }
+
+  const result: CompareResult = {
+    symbol: parsed.symbol.toUpperCase(),
+    interval: parsed.interval,
+    limit: parsed.limit,
+    comparison: summariseCrossExchangeCandles(seriesByExchange),
+    momentum: rankCandleMomentum(seriesByExchange),
+    failures,
+  };
+
+  const output = parsed.json ? JSON.stringify(result, null, 2) : formatCompareTable(result);
+  emit(output, parsed.outPath, `${result.symbol} comparison across ${result.comparison.comparedExchanges} exchange(s)`);
+  // The table lists failures itself; for JSON or file output, report them on stderr.
+  if (failures.length > 0 && (parsed.json || parsed.outPath)) {
+    for (const f of failures) console.error(`Unavailable ${f.exchange}: ${f.error}`);
+  }
+}
+
+async function runFetch(argv: readonly string[]): Promise<void> {
   const parsed = parseCliArgs(argv);
 
   if (parsed.version) {
@@ -188,37 +512,52 @@ export async function runCli(argv: readonly string[]): Promise<void> {
     return;
   }
 
-  const controller = new AbortController();
-  const onSigint = () => controller.abort(new Error('Interrupted'));
-  process.once('SIGINT', onSigint);
-  process.once('SIGTERM', onSigint);
-
-  let candles;
-  try {
-    candles = await fetchCandles({
+  const candles = await withAbortSignals((signal) =>
+    fetchCandles({
       exchange: parsed.exchange,
       symbol: parsed.symbol,
       quote: parsed.quote,
       interval: parsed.interval,
       limit: parsed.limit,
       timeoutMs: parsed.timeoutMs,
-      signal: controller.signal,
-    });
-  } finally {
-    process.removeListener('SIGINT', onSigint);
-    process.removeListener('SIGTERM', onSigint);
-  }
+      signal,
+    }),
+  );
 
-  const output = formatCandles(candles, parsed.format);
-
-  if (parsed.outPath) {
-    writeFileSync(parsed.outPath, output + '\n', 'utf8');
-    console.error(
-      `Wrote ${candles.length} candles (${parsed.exchange} ${parsed.symbol} ${parsed.interval}) to ${parsed.outPath}`,
+  let output: string;
+  if (parsed.stats && parsed.format === 'json') {
+    output = JSON.stringify(
+      { candles, stats: computeCandleStats(candles), atr: computeAtr(candles) },
+      null,
+      2,
     );
   } else {
-    console.log(output);
+    output = formatCandles(candles, parsed.format);
   }
+
+  emit(
+    output,
+    parsed.outPath,
+    `${candles.length} candles (${parsed.exchange} ${parsed.symbol} ${parsed.interval})`,
+  );
+
+  if (parsed.stats && parsed.format !== 'json') {
+    const summary = formatStatsSummary(candles);
+    if (parsed.outPath) {
+      console.error(summary);
+    } else {
+      console.log('');
+      console.log(summary);
+    }
+  }
+}
+
+export async function runCli(argv: readonly string[]): Promise<void> {
+  if (argv[0] === 'compare') {
+    await runCompare(argv.slice(1));
+    return;
+  }
+  await runFetch(argv);
 }
 
 function isDirectEntry(): boolean {

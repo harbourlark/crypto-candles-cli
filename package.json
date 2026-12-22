@@ -1,7 +1,7 @@
 {
   "name": "crypto-candles-cli",
-  "version": "0.1.1",
-  "description": "Zero-config TypeScript CLI and library to fetch historical OHLCV candlesticks across Hyperliquid and 9 major crypto exchanges into CSV, JSON, NDJSON, or terminal tables.",
+  "version": "0.2.0",
+  "description": "Zero-config TypeScript CLI and library to fetch historical OHLCV candlesticks across Hyperliquid and 9 major crypto exchanges into CSV, JSON, NDJSON, or terminal tables, with built-in candle analytics and cross-exchange comparison.",
   "type": "module",
   "license": "MIT",
   "bin": {
@@ -11,14 +11,20 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
-    }
+    },
+    "./analytics": {
+      "types": "./dist/analytics.d.ts",
+      "import": "./dist/analytics.js"
+    },
+    "./package.json": "./package.json"
   },
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
     "smoke": "tsx src/smoke.ts",
     "start": "tsx src/cli.ts",
-    "prepublishOnly": "npm run typecheck && npm run build"
+    "prepublishOnly": "npm run typecheck && npm run build && npm test",
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test dist/tests/analytics.test.js"
   },
   "keywords": [
     "hyperliquid",
@@ -43,7 +49,12 @@
     "hyperliquid-sdk",
     "crypto-exchange-api",
     "siebly",
-    "typescript-sdk"
+    "typescript-sdk",
+    "analytics",
+    "atr",
+    "vwap",
+    "volatility",
+    "compare"
   ],
   "dependencies": {
     "@siebly/hyperliquid-api": "^1.0.5",
@@ -69,7 +80,8 @@
     "README.md",
     "LICENSE",
     "CHANGELOG.md",
-    "SECURITY.md"
+    "SECURITY.md",
+    "!dist/tests"
   ],
   "repository": {
     "type": "git",

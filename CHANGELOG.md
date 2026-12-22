@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0 - 2026-12-22
+
+- Added a pure, zero-network analytics module (`src/analytics.ts`), published as the `crypto-candles-cli/analytics` subpath export and re-exported from the main entry point: `computeCandleStats`, `computeAtr`, `trueRange`, `summariseCrossExchangeCandles`, and `rankCandleMomentum`, with exported result types.
+- Added the `--stats` flag and `stats` subcommand, which print an analytics summary (period return, range, max drawdown, VWAP, realised volatility, ATR, bar direction counts) after the candles, or as `{ candles, stats, atr }` with `--json` or `--format json`. Added `--json` as a shorthand for `--format json`.
+- Added the `compare [symbol]` command, which fetches candles concurrently from the selected exchanges (`--exchanges`, default all 10) through the Siebly SDKs and prints a cross-exchange table or JSON with latest close, period return, deviation from the median in bps, VWAP, annualised volatility, volume, close spread in bps, and a momentum ranking. Unavailable exchanges are reported without failing the comparison.
+- Added deterministic unit tests in `tests/analytics.test.ts` using `node:test` (`npm test`), and made `prepublishOnly` and the Node 20/22 CI workflow run the tests.
+- Extended the live keyless mainnet smoke test to run analytics on live data from all reachable exchanges and to exercise `--stats` and `compare`.
+- Added the `./package.json` export and analytics-related keywords.
+
 ## 0.1.1 - 2026-12-21
 
 - Added a lazy per-exchange Siebly SDK client cache (`src/clients.ts`) with `resetExchangeClients()`, so repeated calls reuse SDK instances.

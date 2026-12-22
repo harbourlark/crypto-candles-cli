@@ -10,15 +10,20 @@ import {
   fetchCandles,
   formatCandles,
   resetExchangeClients,
+  computeAtr,
+  computeCandleStats,
+  rankCandleMomentum,
+  summariseCrossExchangeCandles,
 } from './index.js';
 import { getHyperliquidClient as getHyperliquidClientForTest } from './clients.js';
 import type { Candle, ExchangeId } from './index.js';
 
 const LIMIT = 5;
 
-function checkCandles(exchange: ExchangeId, candles: Candle[]): void {
+function checkCandles(input: { exchange: ExchangeId; candles: Candle[]; max?: number }): void {
+  const { exchange, candles, max = LIMIT } = input;
   assert.ok(candles.length > 0, `${exchange}: expected at least one candle`);
-  assert.ok(candles.length <= LIMIT, `${exchange}: expected at most ${LIMIT} candles, got ${candles.length}`);
+  assert.ok(candles.length <= max, `${exchange}: expected at most ${max} candles, got ${candles.length}`);
   for (let i = 0; i < candles.length; i += 1) {
     const c = candles[i];
     assert.equal(c.exchange, exchange);
@@ -75,12 +80,15 @@ async function main(): Promise<void> {
 
   // 4. Live mainnet candle fetches across all 10 active Siebly SDKs (public, no API keys)
   const results: Array<{ exchange: ExchangeId; ok: boolean; count: number; last?: string; close?: number; ms: number; error?: string }> = [];
+  const liveSeries: Partial<Record<ExchangeId, Candle[]>> = {};
+  const SMOKE_LIMIT = 24;
   for (const exchange of EXCHANGES) {
     const started = Date.now();
     try {
-      const candles = await fetchCandles({ exchange, symbol: 'BTC', interval: '1h', limit: LIMIT, timeoutMs: 20_000 });
-      checkCandles(exchange, candles);
+      const candles = await fetchCandles({ exchange, symbol: 'BTC', interval: '1h', limit: SMOKE_LIMIT, timeoutMs: 20_000 });
+      checkCandles({ exchange, candles, max: SMOKE_LIMIT });
       const last = candles[candles.length - 1];
+      liveSeries[exchange] = candles;
       results.push({ exchange, ok: true, count: candles.length, last: last.isoTime, close: last.close, ms: Date.now() - started });
     } catch (err) {
       results.push({ exchange, ok: false, count: 0, ms: Date.now() - started, error: err instanceof Error ? err.message : String(err) });
@@ -138,6 +146,48 @@ async function main(): Promise<void> {
   const viaLinkLive = execFileSync(link, ['-e', 'hyperliquid', '-s', 'ETH', '-l', '2', '-f', 'ndjson'], { encoding: 'utf8' }).trim();
   assert.ok(viaLinkLive.split('\n').length >= 1 && viaLinkLive.includes('"exchange":"hyperliquid"'), 'symlinked bin live fetch');
 
+  // 8. Analytics on live data (pure, zero-network)
+  const hlLive = liveSeries.hyperliquid;
+  assert.ok(hlLive && hlLive.length >= 2, 'Hyperliquid live series required for analytics');
+  const hlStats = computeCandleStats(hlLive);
+  assert.equal(hlStats.count, hlLive.length, 'stats count');
+  assert.ok(Number.isFinite(hlStats.periodReturnPct), 'stats period return');
+  assert.ok(hlStats.vwap > 0 && hlStats.vwap >= hlStats.lowestLow && hlStats.vwap <= hlStats.highestHigh, 'VWAP within range');
+  assert.ok(hlStats.maxDrawdownPct >= 0, 'max drawdown non-negative');
+  assert.ok(hlStats.realisedVolatilityAnnualised >= 0, 'annualised volatility non-negative');
+  assert.equal(hlStats.bullishBars + hlStats.bearishBars + hlStats.flatBars, hlLive.length, 'bar counts sum to candle count');
+  const hlAtr = computeAtr(hlLive, 14);
+  assert.ok(hlAtr.atr > 0 && Number.isFinite(hlAtr.atr), 'ATR positive');
+
+  const liveExchangeCount = Object.keys(liveSeries).length;
+  assert.ok(liveExchangeCount >= 6, 'analytics need at least 6 live exchange series');
+  const cross = summariseCrossExchangeCandles(liveSeries);
+  assert.equal(cross.comparedExchanges, liveExchangeCount, 'cross-exchange count');
+  assert.ok(cross.spreadBps >= 0 && cross.spreadBps < 500, `cross-exchange BTC close spread should be sane, got ${cross.spreadBps} bps`);
+  const momentum = rankCandleMomentum(liveSeries);
+  assert.equal(momentum.byReturn.length, liveExchangeCount, 'momentum ranking covers every live exchange');
+  assert.deepEqual(momentum.byReturn.map((m) => m.rank), momentum.byReturn.map((_, i) => i + 1), 'ranks are sequential');
+
+  // 9. Live CLI: --stats and compare
+  const statsRun = runCli(['--exchange', 'hyperliquid', '--symbol', 'BTC', '--limit', '12', '--stats']);
+  assert.equal(statsRun.code, 0, `--stats live run failed: ${statsRun.stderr}`);
+  assert.ok(statsRun.stdout.includes('STATS hyperliquid BTC 1h') && statsRun.stdout.includes('VWAP (typical)'), '--stats prints analytics summary');
+  const statsJson = runCli(['stats', '--exchange', 'hyperliquid', '--symbol', 'ETH', '--limit', '6', '--json']);
+  assert.equal(statsJson.code, 0, `stats --json live run failed: ${statsJson.stderr}`);
+  const statsParsed = JSON.parse(statsJson.stdout) as { candles: Candle[]; stats: { count: number } };
+  assert.equal(statsParsed.stats.count, statsParsed.candles.length, 'stats --json includes stats');
+
+  const compareRun = runCli(['compare', 'BTC', '--exchanges', 'hyperliquid,binance,okx,kraken', '--interval', '1h', '--limit', '12']);
+  assert.equal(compareRun.code, 0, `compare live run failed: ${compareRun.stderr}`);
+  assert.ok(compareRun.stdout.includes('COMPARE BTC 1h x12') && compareRun.stdout.includes('hyperliquid'), 'compare prints table');
+  const compareJson = runCli(['compare', 'ETH', '--exchanges=hyperliquid,okx,kraken', '--limit=8', '--json']);
+  assert.equal(compareJson.code, 0, `compare --json live run failed: ${compareJson.stderr}`);
+  const compareParsed = JSON.parse(compareJson.stdout) as { comparison: { comparedExchanges: number }; failures: unknown[] };
+  assert.ok(compareParsed.comparison.comparedExchanges >= 2, 'compare --json compares at least 2 exchanges');
+  for (const args of [['compare', 'BTC', '--exchanges', 'nope'], ['compare', 'BTC', 'ETH']]) {
+    assert.equal(runCli(args).code, 2, `${args.join(' ')} must exit with code 2`);
+  }
+
   resetExchangeClients();
 
   for (const r of results) {
@@ -148,7 +198,7 @@ async function main(): Promise<void> {
     );
   }
   console.log(
-    `SMOKE PASS: live=${okCount}/10 exchanges (Hyperliquid ok), validation=${badInputs.length}/${badInputs.length}, abort=1/1, cache=ok, formatters=4/4, cli=ok (v${pkgVersion}, symlink ok)`,
+    `SMOKE PASS: live=${okCount}/10 exchanges (Hyperliquid ok), validation=${badInputs.length}/${badInputs.length}, abort=1/1, cache=ok, formatters=4/4, cli=ok (v${pkgVersion}, symlink ok), analytics=ok (live ${liveExchangeCount} exchanges, spread=${cross.spreadBps.toFixed(2)} bps, ATR=${hlAtr.atr.toFixed(2)}), stats-cli=ok, compare-cli=ok`,
   );
 }
 

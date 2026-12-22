@@ -21,3 +21,20 @@ export {
   isExchangeId,
   isOutputFormat,
 } from './validation.js';
+export {
+  DEFAULT_ATR_PERIOD,
+  computeAtr,
+  computeCandleStats,
+  rankCandleMomentum,
+  summariseCrossExchangeCandles,
+  trueRange,
+} from './analytics.js';
+export type {
+  AtrResult,
+  CandleSeriesMap,
+  CandleStats,
+  CrossExchangeCandleSummary,
+  ExchangeCandleSummary,
+  MomentumRanking,
+  MomentumRankingResult,
+} from './analytics.js';
