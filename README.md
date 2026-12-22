@@ -1,5 +1,7 @@
 # crypto-candles-cli
 
+[![npm](https://img.shields.io/npm/v/crypto-candles-cli.svg)](https://www.npmjs.com/package/crypto-candles-cli)
+
 Zero-config TypeScript CLI and library for downloading historical OHLCV candlesticks across **Hyperliquid** and 9 major crypto exchanges, exported as CSV, JSON, NDJSON, or terminal tables. Version 0.2.0 adds built-in candle analytics (period return, range, max drawdown, VWAP, realised volatility, ATR) and a `compare` command that lines up the same symbol across exchanges.
 
 It is built on the typed [Siebly](https://siebly.io) Node.js and TypeScript exchange SDKs ([siebly.com](https://siebly.com), [docs.siebly.com](https://docs.siebly.com/), [Hyperliquid SDK docs](https://docs.siebly.com/hyperliquid/)). Every candle request goes through a Siebly SDK, so there are no API keys to manage, no hardcoded exchange URLs, and no hand-written REST or signing code to maintain.
