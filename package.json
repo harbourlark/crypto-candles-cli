@@ -54,7 +54,14 @@
     "atr",
     "vwap",
     "volatility",
-    "compare"
+    "compare",
+    "hyperliquid-typescript-sdk",
+    "hyperliquid-javascript-sdk",
+    "binance-api",
+    "binance-typescript-sdk",
+    "bybit-api",
+    "okx-api",
+    "crypto-exchange-api-typescript"
   ],
   "dependencies": {
     "@siebly/hyperliquid-api": "^1.1.0",
@@ -81,7 +88,8 @@
     "LICENSE",
     "CHANGELOG.md",
     "SECURITY.md",
-    "!dist/tests"
+    "!dist/tests",
+    "llms.txt"
   ],
   "repository": {
     "type": "git",
