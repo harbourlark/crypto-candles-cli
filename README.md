@@ -41,7 +41,7 @@ Supported intervals: `1m`, `5m`, `15m`, `1h`, `4h`, `1d`.
 
 Notes:
 
-- Coinbase Advanced Trade public candles do not expose a native 4h granularity, so `--interval 4h` on `coinbase` maps to Coinbase's 6h bucket.
+- All candles are aligned to UTC. Coinbase 4h candles are aggregated from hourly candles, and HTX daily candles are aggregated from four-hour candles. OKX and Bitget use their native UTC daily candles.
 - Coinbase and Kraken quote in USD. If you leave `--quote` at its default `USDT`, those two exchanges use USD automatically.
 - Hyperliquid perpetuals are quoted in USDC, and `--quote` is ignored there.
 - Some exchanges restrict access from certain regions. If one exchange fails, the others still work independently.
@@ -83,6 +83,9 @@ crypto-candles [options]
 | `-q, --quote <quote>` | Quote asset where applicable | `USDT` (USD on Coinbase and Kraken) |
 | `-i, --interval <tf>` | `1m`, `5m`, `15m`, `1h`, `4h`, `1d` | `1h` |
 | `-l, --limit <n>` | Number of candles, 1 to 500 | `24` |
+| `--start <time>` | Inclusive start of a date range | |
+| `--end <time>` | Exclusive end of a date range | now |
+| `--closed-only` | Exclude the currently open candle | off |
 | `-f, --format <fmt>` | `table`, `csv`, `json`, `ndjson` | `table` |
 | `-o, --out <path>` | Write output to a file instead of stdout | stdout |
 | `-t, --timeout <ms>` | Per-request timeout, 500 to 120000 ms | `15000` |
@@ -142,6 +145,42 @@ npm run build
 node dist/cli.js --exchange hyperliquid --symbol BTC
 ```
 
+## Download a historical date range
+
+Use `--start` and `--end` to download past candles from any of the 10 exchanges. The CLI follows each exchange's pagination automatically through the Siebly SDKs and returns up to 10,000 candles per download.
+
+```bash
+crypto-candles --exchange okx --symbol BTC --interval 1h --start 2026-12-01 --end 2026-12-08 --format csv --out btc-december.csv
+crypto-candles --exchange coinbase --symbol ETH --interval 4h --start 2026-12-20 --closed-only --json
+crypto-candles --exchange kraken --symbol BTC --interval 1d --end 2026-12-20 --limit 10
+crypto-candles compare BTC --interval 1h --start 2026-12-20 --end 2026-12-22
+```
+
+- The output contains candles whose opening time is at or after `--start` and before `--end`. If `--end` is omitted, the download continues to the present.
+- Times can be a date (`2026-12-01`), an ISO 8601 date and time (`2026-12-01T08:00:00Z` or with an offset), or milliseconds since the Unix epoch. Values without a time zone are UTC.
+- With `--end` alone, the CLI returns the number of candles specified by `--limit` immediately before that time. Do not combine `--start` with `--limit`.
+- `--closed-only` excludes the candle that is still open, which is useful when exporting datasets.
+- If an exchange does not provide some candles, the CLI writes the available data and reports the gap on standard error. Missing candles are not filled in. Coinbase, for example, omits intervals without trades.
+- Exchanges retain different amounts of history. Kraken spot provides only its most recent 720 candles, and Hyperliquid provides only its most recent 5,000 candles for each interval.
+- The timeout applies to each paginated request. If any request fails, the download fails rather than returning a partial dataset.
+
+In TypeScript, `fetchCandles()` accepts the same `start`, `end` and `closedOnly` options. Use `fetchCandleRange()` to inspect gaps as well:
+
+```ts
+import { fetchCandleRange } from 'crypto-candles-cli';
+
+const result = await fetchCandleRange({
+  exchange: 'bybit',
+  symbol: 'BTC',
+  interval: '1h',
+  start: '2026-12-01',
+  end: '2026-12-08',
+  closedOnly: true,
+});
+
+console.log(result.candles.length, result.missingCandles, result.gaps);
+```
+
 ## Cross-exchange comparison
 
 ```bash
@@ -157,6 +196,8 @@ crypto-candles compare [symbol] [options]
 | `-q, --quote <quote>` | Quote asset where applicable | `USDT` (USD on Coinbase and Kraken) |
 | `-i, --interval <tf>` | Candle interval | `1h` |
 | `-l, --limit <n>` | Candles per exchange, 1 to 500 | `24` |
+| `--start <time>`, `--end <time>` | Compare the same historical date range on every selected exchange | |
+| `--closed-only` | Exclude the currently open candle | off |
 | `-t, --timeout <ms>` | Per-request timeout per exchange | `15000` |
 | `--json` | Print the comparison as JSON (includes momentum ranking and failures) | table |
 | `-o, --out <path>` | Write output to a file | stdout |

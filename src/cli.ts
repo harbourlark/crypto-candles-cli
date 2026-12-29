@@ -3,6 +3,8 @@ import { realpathSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { EXCHANGES, INTERVALS, fetchCandles, formatCandles } from './index.js';
 import type { Candle, CandleInterval, ExchangeId, OutputFormat } from './index.js';
+import { INTERVAL_MS, fetchCandleRange, parseCandleTime } from './history.js';
+import type { CandleRangeResult } from './history.js';
 import {
   computeAtr,
   computeCandleStats,
@@ -54,6 +56,9 @@ Options:
   -q, --quote <quote>      Quote currency where applicable (default: USDT; USD on Coinbase/Kraken)
   -i, --interval <tf>      Candle interval: ${INTERVALS.join(', ')} (default: 1h)
   -l, --limit <n>          Number of candles to fetch, 1..500 (default: 24)
+      --start <time>       Inclusive start: YYYY-MM-DD, ISO 8601, or epoch milliseconds
+      --end <time>         Exclusive end, in the same formats (default: now)
+      --closed-only        Exclude the currently open candle
   -f, --format <fmt>       Output format: table, csv, json, ndjson (default: table)
   -o, --out <path>         Write output to file instead of stdout
   -t, --timeout <ms>       Per-request timeout in milliseconds, 500..120000 (default: ${DEFAULT_TIMEOUT_MS})
@@ -66,6 +71,9 @@ Options:
 compare options:
   [symbol]                 Base asset symbol (positional, or -s/--symbol). Default: BTC
       --exchanges <list>   Comma-separated exchange ids (default: all 10)
+      --start <time>       Inclusive start of the comparison period
+      --end <time>         Exclusive end of the comparison period
+      --closed-only        Exclude the currently open candle
   -q, --quote <quote>      Quote currency where applicable
   -i, --interval <tf>      Candle interval (default: 1h)
   -l, --limit <n>          Number of candles per exchange (default: 24)
@@ -73,6 +81,8 @@ compare options:
       --json               Print the comparison as JSON instead of a table
   -o, --out <path>         Write output to file instead of stdout
 
+Date ranges return up to 10000 candles with automatic pagination. Times without
+a time zone are UTC. Use --end alone to fetch --limit candles before that time.
 Flags accept both "--flag value" and "--flag=value" forms.
 Invalid flags or values exit with code 2; request failures exit with code 1.
 
@@ -80,6 +90,7 @@ Examples:
   crypto-candles --exchange hyperliquid --symbol BTC --interval 1h --limit 24
   crypto-candles --exchange=okx --symbol=ETH --format=csv --out=eth-15m.csv
   crypto-candles --exchange binance --symbol SOL --limit 48 --stats
+  crypto-candles -e okx -s BTC -i 1h --start 2026-01-01 --end 2026-02-01 -f csv -o btc.csv
   crypto-candles compare BTC --exchanges hyperliquid,binance,okx,kraken --interval 1h --limit 24
   npx crypto-candles-cli -e binance -s SOL -f ndjson --timeout 8000
 `);
@@ -94,6 +105,9 @@ interface ParsedCliArgs {
   format: OutputFormat;
   outPath?: string;
   timeoutMs: number;
+  start?: number;
+  end?: number;
+  closedOnly: boolean;
   help: boolean;
   version: boolean;
   listExchanges: boolean;
@@ -108,6 +122,9 @@ interface ParsedCompareArgs {
   interval: CandleInterval;
   limit: number;
   timeoutMs: number;
+  start?: number;
+  end?: number;
+  closedOnly: boolean;
   json: boolean;
   outPath?: string;
   help: boolean;
@@ -130,6 +147,8 @@ const VALUE_FLAGS: Record<string, string> = {
   '--out': '--out',
   '-t': '--timeout',
   '--timeout': '--timeout',
+  '--start': '--start',
+  '--end': '--end',
 };
 
 const COMPARE_VALUE_FLAGS: Record<string, string> = {
@@ -150,6 +169,8 @@ const COMPARE_VALUE_FLAGS: Record<string, string> = {
   '--out': '--out',
   '-f': '--format',
   '--format': '--format',
+  '--start': '--start',
+  '--end': '--end',
 };
 
 function asUsage<T>(fn: () => T): T {
@@ -232,6 +253,7 @@ const BOOLEAN_FLAGS: Record<string, string> = {
   '--list-exchanges': 'listExchanges',
   '--stats': 'stats',
   '--json': 'json',
+  '--closed-only': 'closedOnly',
 };
 
 export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
@@ -259,6 +281,8 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       quote: values['--quote'] !== undefined ? assertAssetCode(values['--quote'], 'quote') : 'USDT',
       interval: assertInterval(values['--interval']),
       limit: assertLimit(values['--limit']),
+      ...parseRange(values),
+      closedOnly: booleans.has('closedOnly'),
       format,
       outPath: values['--out'],
       timeoutMs: assertTimeoutMs(values['--timeout']),
@@ -269,6 +293,34 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       json,
     };
   });
+}
+
+function parseRange(values: Record<string, string>): { start?: number; end?: number } {
+  const start = values['--start'] !== undefined ? parseCandleTime(values['--start'], '--start') : undefined;
+  const end = values['--end'] !== undefined ? parseCandleTime(values['--end'], '--end') : undefined;
+  if (start !== undefined) {
+    if (values['--limit'] !== undefined) {
+      throw new CliUsageError('--limit cannot be combined with --start; the date range determines the number of candles.');
+    }
+    if (start >= (end ?? Date.now() + 1)) {
+      throw new CliUsageError('--start must be before --end.');
+    }
+    if (start > Date.now()) {
+      throw new CliUsageError('--start must not be in the future.');
+    }
+  }
+  return { start, end };
+}
+
+function reportGaps(result: CandleRangeResult): void {
+  if (result.missingCandles > 0) {
+    const first = result.gaps[0];
+    console.error(
+      'Warning: ' + result.exchange + ' is missing ' + result.missingCandles +
+      ' candle(s) in the requested range; first gap ' + first.startTime + ' to ' + first.endTime +
+      '. No synthetic candles were added.',
+    );
+  }
 }
 
 function parseExchangeList(raw: string | undefined): ExchangeId[] {
@@ -309,6 +361,8 @@ export function parseCompareArgs(argv: readonly string[]): ParsedCompareArgs {
       exchanges: parseExchangeList(values['--exchanges']),
       interval: assertInterval(values['--interval']),
       limit: assertLimit(values['--limit']),
+      ...parseRange(values),
+      closedOnly: booleans.has('closedOnly'),
       timeoutMs: assertTimeoutMs(values['--timeout']),
       json,
       outPath: values['--out'],
@@ -443,15 +497,32 @@ async function runCompare(argv: readonly string[]): Promise<void> {
   const settled = await withAbortSignals((signal) =>
     Promise.allSettled(
       parsed.exchanges.map((exchange) =>
-        fetchCandles({
-          exchange,
-          symbol: parsed.symbol,
-          quote: parsed.quote,
-          interval: parsed.interval,
-          limit: parsed.limit,
-          timeoutMs: parsed.timeoutMs,
-          signal,
-        }),
+        parsed.start !== undefined || parsed.end !== undefined
+          ? fetchCandleRange({
+              exchange,
+              symbol: parsed.symbol,
+              quote: parsed.quote,
+              interval: parsed.interval,
+              start: parsed.start,
+              end: parsed.end,
+              ...(parsed.start === undefined ? { limit: parsed.limit } : {}),
+              closedOnly: parsed.closedOnly,
+              timeoutMs: parsed.timeoutMs,
+              signal,
+            }).then((result) => {
+              reportGaps(result);
+              return result.candles;
+            })
+          : fetchCandles({
+              exchange,
+              symbol: parsed.symbol,
+              quote: parsed.quote,
+              interval: parsed.interval,
+              limit: parsed.limit,
+              closedOnly: parsed.closedOnly,
+              timeoutMs: parsed.timeoutMs,
+              signal,
+            }),
       ),
     ),
   );
@@ -479,10 +550,25 @@ async function runCompare(argv: readonly string[]): Promise<void> {
     );
   }
 
+  const compareStep = INTERVAL_MS[parsed.interval];
+  const compareEnd = Math.min(parsed.end ?? Date.now() + 1, Date.now() + 1);
+  const compareLimit =
+    parsed.start === undefined
+      ? parsed.limit
+      : Math.max(
+          0,
+          Math.ceil(
+            ((parsed.closedOnly
+              ? Math.min(compareEnd, Math.floor(Date.now() / compareStep) * compareStep)
+              : compareEnd) -
+              Math.ceil(parsed.start / compareStep) * compareStep) /
+              compareStep,
+          ),
+        );
   const result: CompareResult = {
     symbol: parsed.symbol.toUpperCase(),
     interval: parsed.interval,
-    limit: parsed.limit,
+    limit: compareLimit,
     comparison: summariseCrossExchangeCandles(seriesByExchange),
     momentum: rankCandleMomentum(seriesByExchange),
     failures,
@@ -512,17 +598,34 @@ async function runFetch(argv: readonly string[]): Promise<void> {
     return;
   }
 
-  const candles = await withAbortSignals((signal) =>
-    fetchCandles({
+  const candles = await withAbortSignals(async (signal) => {
+    if (parsed.start !== undefined || parsed.end !== undefined) {
+      const result = await fetchCandleRange({
+        exchange: parsed.exchange,
+        symbol: parsed.symbol,
+        quote: parsed.quote,
+        interval: parsed.interval,
+        start: parsed.start,
+        end: parsed.end,
+        ...(parsed.start === undefined ? { limit: parsed.limit } : {}),
+        closedOnly: parsed.closedOnly,
+        timeoutMs: parsed.timeoutMs,
+        signal,
+      });
+      reportGaps(result);
+      return result.candles;
+    }
+    return fetchCandles({
       exchange: parsed.exchange,
       symbol: parsed.symbol,
       quote: parsed.quote,
       interval: parsed.interval,
       limit: parsed.limit,
+      closedOnly: parsed.closedOnly,
       timeoutMs: parsed.timeoutMs,
       signal,
-    }),
-  );
+    });
+  });
 
   let output: string;
   if (parsed.stats && parsed.format === 'json') {

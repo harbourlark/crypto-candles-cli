@@ -38,3 +38,17 @@ export type {
   MomentumRanking,
   MomentumRankingResult,
 } from './analytics.js';
+
+export {
+  INTERVAL_MS,
+  MAX_RANGE_CANDLES,
+  aggregateCandles,
+  fetchCandleRange,
+  parseCandleTime,
+} from './history.js';
+export type {
+  CandleGap,
+  CandleRangeResult,
+  CandleTime,
+  FetchCandleRangeOptions,
+} from './history.js';

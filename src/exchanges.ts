@@ -1,4 +1,4 @@
-
+import type { SpotCandlesRequestV2 } from 'bitget-api';
 import {
   getBinanceClient,
   getBitgetClient,
@@ -11,6 +11,10 @@ import {
   getKucoinClient,
   getOkxClient,
 } from './clients.js';
+import { fetchCandleRange, fetchRecentPaginated } from './history.js';
+import type { FetchCandleRangeOptions } from './history.js';
+import { withTimeoutAndSignal } from './timeout.js';
+export { withTimeoutAndSignal } from './timeout.js';
 import type { Candle, CandleInterval, ExchangeId, FetchCandlesOptions } from './types.js';
 import {
   ValidationError,
@@ -118,7 +122,7 @@ async function fetchOkx(base: string, quote: string, interval: CandleInterval, l
     '15m': '15m',
     '1h': '1H',
     '4h': '4H',
-    '1d': '1D',
+    '1d': '1Dutc',
   };
   const rows = await client.getCandles({
     instId,
@@ -134,13 +138,13 @@ async function fetchOkx(base: string, quote: string, interval: CandleInterval, l
 async function fetchBitget(base: string, quote: string, interval: CandleInterval, limit: number): Promise<Candle[]> {
   const client = getBitgetClient();
   const pair = `${base}${quote}`;
-  const granMap: Record<CandleInterval, '1min' | '5min' | '15min' | '1h' | '4h' | '1day'> = {
+  const granMap: Record<CandleInterval, SpotCandlesRequestV2['granularity']> = {
     '1m': '1min',
     '5m': '5min',
     '15m': '15min',
     '1h': '1h',
     '4h': '4h',
-    '1d': '1day',
+    '1d': '1Dutc',
   };
   const res = await client.getSpotCandles({
     symbol: pair,
@@ -271,64 +275,6 @@ async function fetchHtx(base: string, quote: string, interval: CandleInterval, l
   );
 }
 
-/**
- * Race a request against a timeout and an optional AbortSignal.
- * The underlying SDK request is not cancellable, but the caller is released promptly.
- */
-export function withTimeoutAndSignal<T>(
-  promise: Promise<T>,
-  timeoutMs: number,
-  label: string,
-  signal?: AbortSignal,
-): Promise<T> {
-  const abortError = () =>
-    signal?.reason instanceof Error
-      ? signal.reason
-      : new Error(`${label} request aborted`);
-
-  if (signal?.aborted) {
-    promise.catch(() => undefined);
-    return Promise.reject(abortError());
-  }
-
-  return new Promise<T>((resolve, reject) => {
-    let settled = false;
-    const cleanup = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', onAbort);
-    };
-    const onAbort = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(abortError());
-    };
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(new Error(`${label} request timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
-
-    signal?.addEventListener('abort', onAbort, { once: true });
-
-    promise.then(
-      (value) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        resolve(value);
-      },
-      (err: unknown) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reject(err);
-      },
-    );
-  });
-}
-
 function dispatch(
   exchange: ExchangeId,
   base: string,
@@ -384,12 +330,38 @@ export async function fetchCandles(options: FetchCandlesOptions = {}): Promise<C
     throw new ValidationError('signal must be an AbortSignal.');
   }
 
-  const candles = await withTimeoutAndSignal(
-    dispatch(exchange, base, quote, interval, limit),
-    timeoutMs,
-    `${exchange} ${base} ${interval}`,
-    signal,
-  );
+  if (options.closedOnly !== undefined && typeof options.closedOnly !== 'boolean') {
+    throw new ValidationError('closedOnly must be a boolean.');
+  }
+  if (options.start !== undefined || options.end !== undefined) {
+    const range: FetchCandleRangeOptions = {
+      exchange,
+      symbol: base,
+      quote,
+      interval,
+      start: options.start,
+      end: options.end,
+      timeoutMs,
+      signal,
+      closedOnly: options.closedOnly,
+    };
+    if (options.start === undefined || options.limit !== undefined) range.limit = assertLimit(options.limit);
+    return (await fetchCandleRange(range)).candles;
+  }
+
+  const needsPagination =
+    options.closedOnly === true ||
+    ((exchange === 'coinbase' || exchange === 'okx') && limit > 300) ||
+    (exchange === 'coinbase' && interval === '4h') ||
+    (exchange === 'htx' && interval === '1d');
+  const candles = needsPagination
+    ? await fetchRecentPaginated(options, { exchange, base, quote, interval }, limit, timeoutMs)
+    : await withTimeoutAndSignal(
+        dispatch(exchange, base, quote, interval, limit),
+        timeoutMs,
+        `${exchange} ${base} ${interval}`,
+        signal,
+      );
 
   for (const c of candles) {
     if (![c.open, c.high, c.low, c.close, c.volume, c.timestamp].every(Number.isFinite)) {

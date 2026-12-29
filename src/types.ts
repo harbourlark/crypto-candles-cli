@@ -1,3 +1,5 @@
+import type { CandleTime } from './history.js';
+
 export const EXCHANGES = [
   'hyperliquid',
   'binance',
@@ -47,4 +49,10 @@ export interface FetchCandlesOptions {
   timeoutMs?: number;
   /** Optional AbortSignal to cancel the request. */
   signal?: AbortSignal;
+  /** Inclusive lower bound on candle opening time. Defaults to recent candles. */
+  start?: CandleTime;
+  /** Exclusive upper bound on candle opening time. */
+  end?: CandleTime;
+  /** Exclude the candle that is still open. Defaults to false. */
+  closedOnly?: boolean;
 }

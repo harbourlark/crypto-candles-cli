@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Added historical date-range downloads across all 10 exchanges with `--start`, `--end`, `fetchCandles()` and `fetchCandleRange()`, including automatic pagination and gap reporting.
+- Added `--closed-only` to exclude the candle that is still open.
+- Fixed recent requests for more than 300 candles on OKX (previously truncated) and Coinbase (previously failed).
+- Aligned all candles to UTC: OKX and Bitget now request UTC daily candles, HTX daily candles are aggregated from four-hour candles, and Coinbase 4h candles are aggregated from hourly candles instead of returning six-hour candles.
+
 ## 0.2.0 - 2026-12-22
 
 - Added a pure, zero-network analytics module (`src/analytics.ts`), published as the `crypto-candles-cli/analytics` subpath export and re-exported from the main entry point: `computeCandleStats`, `computeAtr`, `trueRange`, `summariseCrossExchangeCandles`, and `rankCandleMomentum`, with exported result types.
