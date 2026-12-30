@@ -52,3 +52,17 @@ export type {
   CandleTime,
   FetchCandleRangeOptions,
 } from './history.js';
+
+export {
+  DATASET_FORMATS,
+  readCandleDataset,
+  readCandleSeries,
+  syncCandleDataset,
+} from './sync.js';
+export type {
+  DatasetFormat,
+  DatasetManifest,
+  DatasetSeries,
+  SyncCandlesOptions,
+  SyncCandlesResult,
+} from './sync.js';

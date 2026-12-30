@@ -13,6 +13,7 @@ It is built on the typed [Siebly](https://siebly.io) Node.js and TypeScript exch
 - Lazy per-exchange SDK client cache: repeated calls in the same process reuse the same SDK instance.
 - Strict input validation for exchange names, symbols, quote assets, intervals, limits, timeouts, and output formats, with clear error messages.
 - Per-request timeouts (`timeoutMs`, `--timeout`) and `AbortSignal` cancellation support.
+- `sync <directory>` creates a dataset for several exchanges, symbols and intervals and incrementally updates it, with backfilling, gap repair and a checksum manifest.
 - Output formats: terminal table, CSV, JSON, and NDJSON for piping into `jq`, pandas, or a database loader.
 - Pure, zero-network analytics module, available as `crypto-candles-cli/analytics` and re-exported from the main entry point.
 - `--stats` flag (or `stats` subcommand) prints an analytics summary next to the candles, or inside the JSON output with `--json`.
@@ -179,6 +180,43 @@ const result = await fetchCandleRange({
 });
 
 console.log(result.candles.length, result.missingCandles, result.gaps);
+```
+
+## Keep a multi-exchange candle dataset up to date
+
+The `sync` command downloads closed candles for several exchanges, symbols and intervals into one directory. Run it again with only the directory to download the candles that have closed since the last update.
+
+```bash
+crypto-candles sync ./btc-data --exchanges hyperliquid,binance,okx,kraken --symbols BTC,ETH --intervals 1h,1d --start 2026-12-01
+crypto-candles sync ./btc-data
+crypto-candles sync ./btc-data --start 2026-11-01 --repair-gaps
+crypto-candles sync ./all-exchanges --exchanges all --symbols BTC --intervals 15m --format ndjson
+```
+
+- `--exchanges all` includes Hyperliquid, Binance, Bybit, OKX, Bitget, KuCoin, Gate.io, Coinbase, Kraken and HTX. The first run otherwise uses the specified exchanges, or Hyperliquid if none are given.
+- Output can be `csv`, `json` or `ndjson`. The default is CSV. Use a new directory for each dataset.
+- `manifest.json` lists the current files, their SHA-256 checksums and any missing candles. File names change when a series is updated, so read the current names from the manifest.
+- Long ranges are split into requests of at most 10,000 candles per chunk. An earlier `--start` backfills older candles. `--repair-gaps` retries candles that were previously missing.
+- If one series fails, its previous data remains available and the other series continue. The command exits with code 1, and the next run retries the failed series.
+- Only one sync can write to a directory at a time. Modified files are detected by their checksum and are not overwritten.
+
+In TypeScript:
+
+```ts
+import { readCandleDataset, readCandleSeries, syncCandleDataset } from 'crypto-candles-cli';
+
+const result = await syncCandleDataset({
+  directory: './btc-data',
+  exchanges: ['hyperliquid', 'binance'],
+  symbols: ['BTC'],
+  intervals: ['1h'],
+  format: 'json',
+});
+console.log(result.series.map((s) => [s.exchange, s.added, s.lastError]));
+
+const dataset = await readCandleDataset('./btc-data');
+const candles = await readCandleSeries('./btc-data', 0);
+console.log(dataset.format, candles.length);
 ```
 
 ## Cross-exchange comparison

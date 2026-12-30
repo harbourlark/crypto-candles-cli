@@ -42,6 +42,8 @@ All REST and WebSocket transport, endpoint URLs, and request signing are handled
 - Kraken: `@siebly/kraken-api` (https://github.com/sieblyio/kraken-api) | Docs: https://docs.siebly.com/kraken/
 - HTX: `@siebly/htx-api` (https://github.com/sieblyio/htx-api) | Docs: https://docs.siebly.com/htx/
 
+- `crypto-candles sync <directory> --exchanges all --symbols BTC,ETH --intervals 1h,1d` creates a dataset of closed candles. Run `crypto-candles sync <directory>` again to update it incrementally. Library function: `syncCandleDataset()`.
+
 ## Security
 
 Public market and read-only account-state queries require no API keys or private keys. Whenever authenticated exchange API keys or signing wallets are used, configure strict IP whitelists and grant only the minimum permissions required for the task.

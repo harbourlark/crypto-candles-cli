@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { EXCHANGES, INTERVALS, fetchCandles, formatCandles } from './index.js';
 import type { Candle, CandleInterval, ExchangeId, OutputFormat } from './index.js';
 import { INTERVAL_MS, fetchCandleRange, parseCandleTime } from './history.js';
+import { syncCandleDataset } from './sync.js';
+import type { SyncCandlesOptions } from './sync.js';
 import type { CandleRangeResult } from './history.js';
 import {
   computeAtr,
@@ -48,6 +50,7 @@ Usage:
   crypto-candles --exchange <name> --symbol <base> [options]
   crypto-candles stats [options]                 Same as --stats
   crypto-candles compare [symbol] [options]      Compare one symbol across exchanges
+  crypto-candles sync <directory> [options]      Create or update a multi-market dataset
 
 Options:
   -e, --exchange <name>    Exchange id (default: hyperliquid)
@@ -655,7 +658,122 @@ async function runFetch(argv: readonly string[]): Promise<void> {
   }
 }
 
+const SYNC_HELP = `crypto-candles sync <directory> [options]
+
+Create a local dataset of closed candles, or update an existing dataset.
+Running the same command with only the directory resumes using its saved settings.
+
+      --exchanges <list>   Comma-separated exchange ids, or all (default: hyperliquid)
+  -e, --exchange <name>    Same as --exchanges
+      --symbols <list>     Comma-separated base assets (default: BTC)
+  -s, --symbol <base>      Same as --symbols
+      --intervals <list>   Comma-separated intervals (default: 1h)
+  -i, --interval <tf>      Same as --intervals
+  -q, --quote <quote>      Quote currency where applicable
+      --start <time>       Initial start; an earlier start backfills existing data
+      --end <time>         Exclusive end (default: latest closed candle)
+  -l, --limit <n>          Initial number of candles, 1 to 500 (default: 24)
+  -f, --format <fmt>       csv, json or ndjson (default: csv)
+      --repair-gaps        Retry previously recorded gaps
+      --concurrency <n>    Concurrent series, 1 to 10 (default: 3)
+  -t, --timeout <ms>       Per-request timeout
+      --json               Print the result as JSON
+  -h, --help               Show this help
+`;
+
+async function runSync(argv: readonly string[]): Promise<void> {
+  const scanned = scanTokens(
+    argv,
+    {
+      '--exchanges': '--exchanges',
+      '-e': '--exchanges',
+      '--exchange': '--exchanges',
+      '--symbols': '--symbols',
+      '-s': '--symbols',
+      '--symbol': '--symbols',
+      '--intervals': '--intervals',
+      '-i': '--intervals',
+      '--interval': '--intervals',
+      '-q': '--quote',
+      '--quote': '--quote',
+      '--start': '--start',
+      '--end': '--end',
+      '-l': '--limit',
+      '--limit': '--limit',
+      '-f': '--format',
+      '--format': '--format',
+      '--concurrency': '--concurrency',
+      '-t': '--timeout',
+      '--timeout': '--timeout',
+    },
+    { '-h': 'help', '--help': 'help', '--json': 'json', '--repair-gaps': 'repairGaps' },
+    true,
+  );
+  if (scanned.booleans.has('help')) {
+    console.log(SYNC_HELP.trimEnd());
+    return;
+  }
+  if (scanned.positionals.length !== 1) {
+    throw new CliUsageError('Usage: crypto-candles sync <directory> [options]');
+  }
+  const v = scanned.values;
+  const split = (raw: string): string[] => raw.split(',').map((s) => s.trim());
+  const options = asUsage<SyncCandlesOptions>(() => {
+    const result: SyncCandlesOptions = { directory: scanned.positionals[0] };
+    if (v['--exchanges'] !== undefined) {
+      result.exchanges = v['--exchanges'] === 'all'
+        ? [...EXCHANGES]
+        : split(v['--exchanges']).map(assertExchange);
+    }
+    if (v['--symbols'] !== undefined) result.symbols = split(v['--symbols']);
+    if (v['--intervals'] !== undefined) result.intervals = split(v['--intervals']).map((s) => assertInterval(s));
+    if (v['--quote'] !== undefined) result.quote = v['--quote'];
+    if (v['--start'] !== undefined) result.start = parseCandleTime(v['--start'], 'start');
+    if (v['--end'] !== undefined) result.end = parseCandleTime(v['--end'], 'end');
+    if (v['--limit'] !== undefined) result.limit = assertLimit(v['--limit']);
+    if (v['--timeout'] !== undefined) result.timeoutMs = assertTimeoutMs(v['--timeout']);
+    if (v['--format'] !== undefined) {
+      const f = v['--format'];
+      if (f !== 'csv' && f !== 'json' && f !== 'ndjson') {
+        throw new ValidationError('sync format must be csv, json or ndjson.');
+      }
+      result.format = f;
+    }
+    if (v['--concurrency'] !== undefined) {
+      if (!/^[0-9]+$/.test(v['--concurrency'])) {
+        throw new ValidationError('concurrency must be an integer from 1 to 10.');
+      }
+      result.concurrency = Number(v['--concurrency']);
+    }
+    result.repairGaps = scanned.booleans.has('repairGaps');
+    return result;
+  });
+  const result = await withAbortSignals((signal) => syncCandleDataset({ ...options, signal }));
+  if (scanned.booleans.has('json')) {
+    console.log(JSON.stringify(result, null, 2));
+  } else {
+    console.log('EXCHANGE     | SYMBOL     | INTERVAL | ADDED |  TOTAL | MISSING | STATUS');
+    for (const s of result.series) {
+      console.log([
+        s.exchange.padEnd(12),
+        s.symbol.padEnd(10),
+        s.interval.padEnd(8),
+        String(s.added).padStart(5),
+        String(s.candles).padStart(6),
+        String(s.missingCandles).padStart(7),
+        s.lastError === null ? 'ok' : 'failed: ' + s.lastError,
+      ].join(' | '));
+    }
+    console.log('Dataset: ' + result.directory);
+  }
+  if (result.failed > 0) process.exitCode = 1;
+}
+
 export async function runCli(argv: readonly string[]): Promise<void> {
+  if (argv[0] === 'sync') {
+    await runSync(argv.slice(1));
+    return;
+  }
   if (argv[0] === 'compare') {
     await runCompare(argv.slice(1));
     return;

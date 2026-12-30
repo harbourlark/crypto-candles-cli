@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added `crypto-candles sync` and `syncCandleDataset()` for incremental multi-exchange, multi-symbol and multi-interval datasets, with backfilling, gap repair and checksums.
 - Added historical date-range downloads across all 10 exchanges with `--start`, `--end`, `fetchCandles()` and `fetchCandleRange()`, including automatic pagination and gap reporting.
 - Added `--closed-only` to exclude the candle that is still open.
 - Fixed recent requests for more than 300 candles on OKX (previously truncated) and Coinbase (previously failed).
