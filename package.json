@@ -16,6 +16,10 @@
       "types": "./dist/analytics.d.ts",
       "import": "./dist/analytics.js"
     },
+    "./backtest": {
+      "types": "./dist/backtest.d.ts",
+      "import": "./dist/backtest.js"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {
@@ -61,7 +65,10 @@
     "binance-typescript-sdk",
     "bybit-api",
     "okx-api",
-    "crypto-exchange-api-typescript"
+    "crypto-exchange-api-typescript",
+    "crypto-backtesting",
+    "backtest",
+    "trading-strategy"
   ],
   "dependencies": {
     "@siebly/hyperliquid-api": "^1.1.0",

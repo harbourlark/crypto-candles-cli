@@ -21,6 +21,8 @@ It is built on the typed [Siebly](https://siebly.io) Node.js and TypeScript exch
 - Deterministic unit tests on Node's built-in test runner (`npm test`).
 - Hardened CLI: `--flag value` and `--flag=value` syntax, `-v`/`--version`, `-h`/`--help`, reliable `npx` and symlink invocation, and exit code `2` for usage errors.
 
+- `backtest [symbol]` simulates moving average, RSI, breakout and buy-and-hold strategies on closed candles from any of the 10 exchanges.
+
 ## Supported exchanges and SDKs
 
 All 10 active Siebly TypeScript SDKs are wired in directly:
@@ -217,6 +219,46 @@ console.log(result.series.map((s) => [s.exchange, s.added, s.lastError]));
 const dataset = await readCandleDataset('./btc-data');
 const candles = await readCandleSeries('./btc-data', 0);
 console.log(dataset.format, candles.length);
+```
+
+## Backtest crypto trading strategies
+
+Simulate trading strategies on closed candles from Hyperliquid, Binance, Bybit, OKX, Bitget, KuCoin, Gate.io, Coinbase, Kraken or HTX. Backtests use public data, need no API keys and never place orders.
+
+```bash
+npx crypto-candles-cli backtest BTC --strategy all
+crypto-candles backtest ETH --exchange binance --strategy sma --fast 10 --slow 30 --cost-bps 10 --stop-loss 5
+crypto-candles backtest BTC --exchange hyperliquid --interval 4h --strategy rsi --start 2026-01-01 --end 2026-03-01 --format json --out backtest.json
+npx crypto-candles-cli backtest --help
+```
+
+- `sma`: hold while the fast moving average is above the slow moving average.
+- `rsi`: buy when Wilder's RSI reaches the lower threshold and sell when it reaches the upper threshold.
+- `breakout`: buy when the close exceeds the highest high of the previous `--slow` candles; sell when it closes below the midpoint of that previous range.
+- `buy-and-hold`: buy at the start of the evaluated period and hold until the end.
+- `all`: run all four strategies over the same evaluation period.
+
+The default is the latest 200 closed candles, including the warm-up period. Signals are calculated when a candle closes and executed at the next candle's open. The simulation uses the full capital for long-only positions without leverage. Any remaining position is closed at the final close. The buy-and-hold benchmark starts at the same candle and uses the same trading costs.
+
+`--cost-bps` applies a combined trading cost, such as commissions and slippage, to each entry and exit. `--stop-loss` sells at the stop price, or at the open if the market gaps below it. After a stop loss, the strategy waits for its signal to reset before entering again. A stop loss exit is timestamped with the opening time of the candle in which it occurred. Missing candles are reported and are not filled in.
+
+JSON and NDJSON output include every simulated trade and the equity curve. CSV exports one summary row per strategy. Drawdown is measured on candle closes. Funding payments, exchange size limits and order book liquidity are not simulated. Past results do not predict future returns.
+
+```ts
+import { backtestCandles } from 'crypto-candles-cli/backtest';
+import { fetchCandleRange } from 'crypto-candles-cli';
+
+const { candles } = await fetchCandleRange({
+  exchange: 'hyperliquid',
+  symbol: 'BTC',
+  interval: '1h',
+  end: Date.now(),
+  limit: 200,
+  closedOnly: true,
+});
+
+const result = backtestCandles(candles, { strategy: 'breakout', slow: 20, costBps: 10 });
+console.log(result.returnPercent, result.buyAndHoldReturnPercent, result.trades);
 ```
 
 ## Cross-exchange comparison

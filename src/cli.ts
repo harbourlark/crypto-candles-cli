@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { BACKTEST_STRATEGIES, backtestCandles, backtestWarmup, formatBacktests, resolveBacktestOptions } from './backtest.js';
+import type { BacktestOptions, BacktestStrategy } from './backtest.js';
 import { realpathSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { EXCHANGES, INTERVALS, fetchCandles, formatCandles } from './index.js';
@@ -51,6 +53,7 @@ Usage:
   crypto-candles stats [options]                 Same as --stats
   crypto-candles compare [symbol] [options]      Compare one symbol across exchanges
   crypto-candles sync <directory> [options]      Create or update a multi-market dataset
+  crypto-candles backtest [symbol] [options]     Backtest strategies (see backtest --help)
 
 Options:
   -e, --exchange <name>    Exchange id (default: hyperliquid)
@@ -769,7 +772,161 @@ async function runSync(argv: readonly string[]): Promise<void> {
   if (result.failed > 0) process.exitCode = 1;
 }
 
+const BACKTEST_HELP = `Usage: crypto-candles backtest [symbol] [options]
+
+Simulate long-only strategies on closed candles. No API keys or orders are used.
+  -e, --exchange <name>    Exchange id (default: hyperliquid)
+  -s, --symbol <base>      Base asset (default: BTC)
+  -q, --quote <quote>      Quote currency (default: USDT)
+  -i, --interval <tf>      1m, 5m, 15m, 1h, 4h, 1d (default: 1h)
+  -l, --limit <n>          Recent closed candles, 1 to 500 (default: 200)
+      --start <time>       Inclusive start of a date range
+      --end <time>         Exclusive end of a date range
+      --strategy <name>    sma, rsi, breakout, buy-and-hold, or all (default: sma)
+      --capital <n>        Initial capital in quote currency (default: 10000)
+      --fast <n>           Fast moving average (default: 10)
+      --slow <n>           Slow moving average or breakout lookback (default: 30)
+      --rsi-period <n>     RSI period (default: 14)
+      --rsi-buy <n>        RSI entry threshold (default: 30)
+      --rsi-sell <n>       RSI exit threshold (default: 70)
+      --cost-bps <n>       Trading cost per side in basis points (default: 0)
+      --stop-loss <pct>    Stop loss percentage below entry price (default: disabled)
+  -f, --format <fmt>       table, csv, json, ndjson (default: table)
+      --json               Shorthand for --format json
+  -o, --out <path>         Write output to file
+  -t, --timeout <ms>       Per-request timeout
+`;
+
+async function runBacktest(argv: readonly string[]): Promise<void> {
+  const mapping: Record<string, string> = {};
+  for (const name of [
+    '--exchange', '--symbol', '--quote', '--interval', '--limit', '--start', '--end',
+    '--timeout', '--out', '--format', '--strategy', '--capital', '--fast', '--slow',
+    '--rsi-period', '--rsi-buy', '--rsi-sell', '--cost-bps', '--stop-loss',
+  ]) mapping[name] = name;
+  Object.assign(mapping, {
+    '-e': '--exchange', '-s': '--symbol', '-q': '--quote', '-i': '--interval',
+    '-l': '--limit', '-t': '--timeout', '-o': '--out', '-f': '--format',
+  });
+  const scanned = scanTokens(
+    argv,
+    mapping,
+    { '-h': 'help', '--help': 'help', '--json': 'json', '--closed-only': 'closedOnly' },
+    true,
+  );
+  if (scanned.booleans.has('help')) {
+    console.log(BACKTEST_HELP.trimEnd());
+    return;
+  }
+  const v = scanned.values;
+  if (scanned.positionals.length > 1) {
+    throw new CliUsageError('Unexpected positional argument "' + scanned.positionals[1] + '".');
+  }
+  if (scanned.positionals.length && v['--symbol'] !== undefined) {
+    throw new CliUsageError('Provide the symbol either positionally or with --symbol, not both.');
+  }
+  const parsed = asUsage(() => {
+    const numeric = (flag: string): number | undefined => {
+      const raw = v[flag];
+      if (raw === undefined) return undefined;
+      if (!/^(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)$/.test(raw)) {
+        throw new CliUsageError(flag + ' must be a non-negative number.');
+      }
+      return Number(raw);
+    };
+    const strategy = v['--strategy'] ?? 'sma';
+    const strategies: BacktestStrategy[] =
+      strategy === 'all'
+        ? [...BACKTEST_STRATEGIES]
+        : [strategy as BacktestStrategy];
+    const common: BacktestOptions = {
+      initialCapital: numeric('--capital'),
+      fast: numeric('--fast'),
+      slow: numeric('--slow'),
+      rsiPeriod: numeric('--rsi-period'),
+      rsiBuy: numeric('--rsi-buy'),
+      rsiSell: numeric('--rsi-sell'),
+      costBps: numeric('--cost-bps'),
+      stopLoss: numeric('--stop-loss'),
+    };
+    for (const key of Object.keys(common) as (keyof BacktestOptions)[]) {
+      if (common[key] === undefined) delete common[key];
+    }
+    for (const item of strategies) resolveBacktestOptions({ ...common, strategy: item });
+    let format: OutputFormat = v['--format'] !== undefined ? assertOutputFormat(v['--format']) : 'table';
+    if (scanned.booleans.has('json')) {
+      if (v['--format'] !== undefined && format !== 'json') {
+        throw new CliUsageError('--json cannot be combined with --format ' + format + '.');
+      }
+      format = 'json';
+    }
+    const range = parseRange(v);
+    const limit = range.start === undefined ? assertLimit(v['--limit'] ?? 200) : undefined;
+    const warmup = Math.max(...strategies.map((item) => backtestWarmup({ ...common, strategy: item })));
+    if (strategy === 'all') common.minimumWarmup = warmup;
+    if (limit !== undefined && limit <= warmup) {
+      throw new CliUsageError('--limit must be greater than ' + warmup + ' for the selected strategy.');
+    }
+    return {
+      exchange: assertExchange(v['--exchange'] ?? 'hyperliquid'),
+      symbol: assertAssetCode(scanned.positionals[0] ?? v['--symbol'] ?? 'BTC', 'symbol'),
+      quote: assertAssetCode(v['--quote'] ?? 'USDT', 'quote'),
+      interval: assertInterval(v['--interval']),
+      timeoutMs: assertTimeoutMs(v['--timeout']),
+      range, limit, strategies, common, format, all: strategy === 'all',
+    };
+  });
+  const data = await withAbortSignals((signal) =>
+    fetchCandleRange({
+      exchange: parsed.exchange,
+      symbol: parsed.symbol,
+      quote: parsed.quote,
+      interval: parsed.interval,
+      timeoutMs: parsed.timeoutMs,
+      ...(parsed.range.start !== undefined ? { start: parsed.range.start } : { limit: parsed.limit }),
+      end: parsed.range.end ?? Date.now(),
+      closedOnly: true,
+      signal,
+    }),
+  );
+  reportGaps(data);
+  const now = Date.now();
+  const closed = data.candles.filter((c) => c.timestamp + INTERVAL_MS[c.interval] <= now);
+  const results = parsed.strategies.map((strategy) =>
+    backtestCandles(closed, { ...parsed.common, strategy }),
+  );
+  let output: string;
+  if (parsed.format === 'json') {
+    output = JSON.stringify(parsed.all ? { results } : results[0], null, 2);
+  } else if (parsed.format === 'ndjson') {
+    output = results.map((r) => JSON.stringify(r)).join('\n');
+  } else if (parsed.format === 'csv') {
+    const columns = [
+      'exchange', 'symbol', 'interval', 'strategy', 'start', 'end', 'candles',
+      'initialCapital', 'finalEquity', 'returnPercent', 'buyAndHoldReturnPercent',
+      'maxDrawdownPercent', 'exposurePercent', 'totalCosts',
+    ] as const;
+    const quote = (value: string | number): string => {
+      const text = String(value);
+      return /[",\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
+    };
+    output = [
+      [...columns, 'trades', 'winRatePercent'].join(','),
+      ...results.map((r) =>
+        [...columns.map((c) => r[c]), r.trades.length, r.winRatePercent].map(quote).join(','),
+      ),
+    ].join('\n');
+  } else {
+    output = formatBacktests(results);
+  }
+  emit(output, v['--out'], 'backtest');
+}
+
 export async function runCli(argv: readonly string[]): Promise<void> {
+  if (argv[0] === 'backtest') {
+    await runBacktest(argv.slice(1));
+    return;
+  }
   if (argv[0] === 'sync') {
     await runSync(argv.slice(1));
     return;

@@ -24,6 +24,7 @@ npm run smoke
 - `src/clients.ts` and `src/exchanges.ts`: OHLCV candle fetchers across all 10 active Siebly TypeScript SDKs
 - `src/history.ts`: `fetchCandleRange()` downloads UTC-aligned date ranges across all 10 exchanges with automatic pagination and gap reporting; see README for `--start`, `--end` and `--closed-only`
 - `src/analytics.ts`: Period return, range, max drawdown, VWAP, realised volatility, and ATR analytics
+- `src/backtest.ts`: `crypto-candles backtest` and `backtestCandles()` simulate strategies on closed candles across all 10 exchanges
 - `src/validation.ts` and `src/types.ts`: Input validation and normalised OHLCV TypeScript types
 - `src/index.ts` and `src/smoke.ts`: Library exports and live mainnet smoke test
 

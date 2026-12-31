@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added `crypto-candles backtest` and `backtestCandles()` to simulate moving average, RSI, breakout and buy-and-hold strategies on closed candles from all 10 exchanges, with trading costs, stop losses and trade and equity exports.
+
 - Added `crypto-candles sync` and `syncCandleDataset()` for incremental multi-exchange, multi-symbol and multi-interval datasets, with backfilling, gap repair and checksums.
 - Added historical date-range downloads across all 10 exchanges with `--start`, `--end`, `fetchCandles()` and `fetchCandleRange()`, including automatic pagination and gap reporting.
 - Added `--closed-only` to exclude the candle that is still open.

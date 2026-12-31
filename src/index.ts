@@ -66,3 +66,18 @@ export type {
   SyncCandlesOptions,
   SyncCandlesResult,
 } from './sync.js';
+
+export {
+  BACKTEST_STRATEGIES,
+  backtestCandles,
+  backtestWarmup,
+  formatBacktests,
+  resolveBacktestOptions,
+} from './backtest.js';
+export type {
+  BacktestEquityPoint,
+  BacktestOptions,
+  BacktestResult,
+  BacktestStrategy,
+  BacktestTrade,
+} from './backtest.js';
