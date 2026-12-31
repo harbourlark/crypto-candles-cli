@@ -221,6 +221,31 @@ const candles = await readCandleSeries('./btc-data', 0);
 console.log(dataset.format, candles.length);
 ```
 
+## Simulate crypto DCA recurring purchases
+
+The `dca` command simulates dollar-cost averaging on live candles or a dataset saved by `crypto-candles sync`. It supports Hyperliquid, Binance, Bybit, OKX, Bitget, KuCoin, Gate.io, Coinbase, Kraken and HTX. No API key is required and no orders are placed.
+
+```sh
+crypto-candles dca BTC --exchanges all --frequency daily --limit 30 --amount 20 --budget 600
+crypto-candles dca BTC,ETH --exchange hyperliquid --frequency weekly --weights 70,30 --amount 100 --json
+crypto-candles dca --dataset ./candles-data --frequency daily --format csv --out dca.csv
+```
+
+Purchases use the opening price of closed candles. Daily purchases occur at 00:00 UTC, weekly purchases on Mondays and monthly purchases on the first day of the month. Use `--frequency every` to buy on every candle. The default is daily, unless an intraday interval is selected, in which case the default is every candle.
+
+Each exchange is simulated separately in its own quote currency and has its own budget. A cycle is skipped if any selected asset is missing a candle or the remaining budget cannot cover the whole cycle. The lump sum comparison places the same total spending at the first completed cycle. Calculations exclude trading costs and slippage. Hyperliquid and HTX use perpetual market prices; funding and margin are not modelled.
+
+```ts
+import { fetchCandles } from 'crypto-candles-cli';
+import { simulateDca } from 'crypto-candles-cli/dca';
+
+const candles = await fetchCandles({ exchange: 'hyperliquid', symbol: 'BTC', interval: '1d', limit: 90, closedOnly: true });
+const result = simulateDca([{ symbol: 'BTC', candles }], { frequency: 'weekly', amount: 100, budget: 1000 });
+console.log(result.spent, result.value, result.holdings);
+```
+
+See the [crypto DCA bot guide](https://docs.siebly.com/hyperliquid/guides/crypto-dca-bot.html) for a persistent paper account. Find the underlying SDKs on [Siebly](https://siebly.io/) and [Siebly.com](https://siebly.com/).
+
 ## Ask Claude Code about crypto candles
 
 The `ask` command sends a question and a summary of live or saved candles from any of the 10 exchanges to [Claude Code](https://code.claude.com/docs/en/overview). The answer includes findings that cite the supplied market data. Claude runs without built-in tools or MCP tools; exchange credentials in the environment are not passed to the process.

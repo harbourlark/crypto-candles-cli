@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { assertDcaFrequency, formatDca, resolveDcaOptions, simulateDca } from './dca.js';
+import type { DcaAsset, DcaOptions, DcaSimulation } from './dca.js';
 import { askClaudeAboutCandles, collectCandleQuestionContext, formatCandleQuestionResult, installClaudeCodeSkill } from './claude.js';
 import type { CandleQuestionContext, CandleQuestionOptions } from './claude.js';
 import { existsSync } from 'node:fs';
@@ -63,6 +65,7 @@ Usage:
   crypto-candles sync <directory> [options]      Create or update a multi-market dataset
   crypto-candles ask <question> [options]    Ask Claude Code about live or saved candles (see ask --help)
   crypto-candles claude-skill [directory]    Install a crypto candles skill for Claude Code
+  crypto-candles dca [symbols] [options]     Simulate recurring purchases (see dca --help)
   crypto-candles risk [symbols] [options]        Calculate portfolio VaR, expected shortfall and stress tests (see risk --help)
   crypto-candles patterns [symbol] [options]     Detect candlestick patterns and price levels (see patterns --help)
   crypto-candles backtest [symbol] [options]     Backtest strategies (see backtest --help)
@@ -1494,6 +1497,209 @@ async function runClaudeSkill(argv: readonly string[]): Promise<void> {
   console.log('Created ' + await installClaudeCodeSkill(argv[0] ?? '.'));
 }
 
+const DCA_HELP = [
+  'Usage: crypto-candles dca [symbols] [options]',
+  '',
+  'Simulate recurring crypto purchases using live or saved closed candles. No orders are placed.',
+  '',
+  '  -s, --symbol <list>      Comma-separated base assets (default: BTC, or all saved symbols)',
+  '  -e, --exchange <name>    Exchange (default: hyperliquid)',
+  '      --exchanges <list>   Comma-separated exchanges, or all for all 10',
+  '  -q, --quote <quote>      Quote currency (default: USDT; USD on Coinbase/Kraken)',
+  '  -i, --interval <tf>      1m, 5m, 15m, 1h, 4h or 1d (default: 1d, or all saved intervals)',
+  '  -l, --limit <n>          Number of recent closed intervals, 1..500 (default: 90)',
+  '      --start <time>       Inclusive start of the live data range',
+  '      --end <time>         Exclusive end of the live data range',
+  '      --dataset <dir>      Read a dataset saved by crypto-candles sync',
+  '      --frequency <f>      every, daily, weekly or monthly (UTC; default: daily)',
+  '      --amount <n>         Total purchase amount per cycle on each exchange (default: 100)',
+  '      --weights <list>     Positive asset weights (default: equal)',
+  '      --budget <n>         Maximum spending on each exchange (default: 10000)',
+  '  -f, --format <fmt>       table, csv, json or ndjson (default: table)',
+  '      --json               Shorthand for --format json',
+  '  -o, --out <path>         Write output to a new file',
+  '  -t, --timeout <ms>       Per-request exchange timeout',
+  '  -h, --help               Show this help',
+].join('\n');
+
+async function runDca(argv: readonly string[]): Promise<void> {
+  const mapping: Record<string, string> = {};
+  for (const name of [
+    '--exchange', '--exchanges', '--symbol', '--quote', '--interval', '--limit', '--start',
+    '--end', '--dataset', '--weights', '--amount', '--budget', '--frequency', '--timeout',
+    '--out', '--format',
+  ]) mapping[name] = name;
+  Object.assign(mapping, {
+    '-e': '--exchange', '-s': '--symbol', '-q': '--quote', '-i': '--interval',
+    '-l': '--limit', '-t': '--timeout', '-o': '--out', '-f': '--format',
+  });
+  // Let validation report non-positive numeric amounts consistently.
+  const tokens = [...argv];
+  for (let i = 0; i < tokens.length - 1; i++) {
+    if (['--amount', '--budget', '--weights'].includes(tokens[i]) && /^-\d/.test(tokens[i + 1]))
+      tokens.splice(i, 2, tokens[i] + '=' + tokens[i + 1]);
+  }
+  const scanned = scanTokens(tokens, mapping, {
+    '-h': 'help', '--help': 'help', '--json': 'json',
+  }, true);
+  if (scanned.booleans.has('help')) {
+    console.log(DCA_HELP);
+    return;
+  }
+  const v = scanned.values;
+  if (scanned.positionals.length > 1)
+    throw new CliUsageError('Unexpected positional argument "' + scanned.positionals[1] + '".');
+  if (scanned.positionals.length && v['--symbol'] !== undefined)
+    throw new CliUsageError('Provide the symbols either positionally or with --symbol, not both.');
+  if (v['--exchange'] !== undefined && v['--exchanges'] !== undefined)
+    throw new CliUsageError('Use either --exchange or --exchanges, not both.');
+  const directory = v['--dataset'];
+  if (directory !== undefined) {
+    for (const flag of ['--quote', '--limit', '--start', '--end', '--timeout'])
+      if (v[flag] !== undefined)
+        throw new CliUsageError(flag + ' cannot be combined with --dataset.');
+  }
+  if (v['--out'] !== undefined && existsSync(v['--out']))
+    throw new CliUsageError('Output file already exists: ' + v['--out']);
+
+  const manifest = directory === undefined ? undefined : await readCandleDataset(directory);
+  const parsed = asUsage(() => {
+    const ex = v['--exchanges'] ?? v['--exchange'];
+    let exchanges: ExchangeId[] | undefined;
+    if (ex === 'all') exchanges = [...EXCHANGES];
+    else if (ex !== undefined) {
+      if (ex.split(',').some(e => !e.trim()))
+        throw new CliUsageError('Exchange list contains an empty value.');
+      exchanges = parseExchangeList(ex);
+    } else if (directory === undefined) exchanges = ['hyperliquid'];
+    const now = Date.now();
+    const options: DcaOptions = { now };
+    options.frequency = assertDcaFrequency(v['--frequency'] ??
+      (v['--interval'] && v['--interval'] !== '1d' ? 'every' : 'daily'));
+    for (const [flag, key] of [['--amount', 'amount'], ['--budget', 'budget']] as const) {
+      if (v[flag] !== undefined) {
+        const raw = v[flag];
+        if (!raw.trim() || !Number.isFinite(Number(raw)))
+          throw new CliUsageError(flag + ' must be a finite number.');
+        options[key] = Number(raw);
+      }
+    }
+    resolveDcaOptions(options);
+    const interval = v['--interval'] !== undefined ? assertInterval(v['--interval']) :
+      directory === undefined ? '1d' as CandleInterval : undefined;
+    const rawSymbol = scanned.positionals[0] ?? v['--symbol'] ??
+      (manifest ? [...new Set(manifest.series
+        .filter(s => (!exchanges || exchanges.includes(s.exchange)) && (!interval || s.interval === interval))
+        .map(s => s.symbol))].join(',') : 'BTC');
+    const symbols = rawSymbol.split(',').map(x => assertAssetCode(x.trim(), 'symbol'));
+    if (!symbols.length || symbols.length > 12)
+      throw new CliUsageError('Choose between 1 and 12 DCA assets.');
+    if (new Set(symbols).size !== symbols.length)
+      throw new CliUsageError('DCA assets must be unique.');
+    let weights: number[] | undefined;
+    if (v['--weights'] !== undefined) {
+      weights = v['--weights'].split(',').map(x => {
+        const n = Number(x);
+        if (!x.trim() || !Number.isFinite(n) || n <= 0)
+          throw new CliUsageError('--weights must contain positive finite numbers.');
+        return n;
+      });
+      if (weights.length !== symbols.length)
+        throw new CliUsageError('--weights must contain one weight for each asset.');
+      if (!Number.isFinite(weights.reduce((a, b) => a + b, 0)))
+        throw new CliUsageError('--weights are too large.');
+    }
+    let format: OutputFormat = assertOutputFormat(v['--format'] ?? 'table');
+    if (scanned.booleans.has('json')) {
+      if (v['--format'] !== undefined && format !== 'json')
+        throw new CliUsageError('--json cannot be combined with --format ' + format + '.');
+      format = 'json';
+    }
+    return {
+      exchanges, interval, symbols, weights, options, format,
+      limit: assertLimit(v['--limit'] ?? 90),
+      range: parseRange(v),
+      quote: assertAssetCode(v['--quote'] ?? 'USDT', 'quote'),
+      timeoutMs: assertTimeoutMs(v['--timeout']),
+    };
+  });
+
+  const simulations: DcaSimulation[] = [];
+  const errors: Array<{ exchange: ExchangeId; interval: CandleInterval; message: string }> = [];
+  const warn = (message: string) => console.error('Warning: ' + message);
+  const asset = (symbol: string, candles: readonly Candle[], i: number): DcaAsset => ({
+    symbol, candles, ...(parsed.weights ? { weight: parsed.weights[i] } : {}),
+  });
+
+  if (manifest && directory !== undefined) {
+    const selected = manifest.series.filter(s =>
+      (!parsed.exchanges || parsed.exchanges.includes(s.exchange)) &&
+      (!parsed.interval || parsed.interval === s.interval) &&
+      parsed.symbols.includes(s.symbol));
+    const groups = new Map<string, { exchange: ExchangeId; interval: CandleInterval }>();
+    for (const s of selected)
+      groups.set(s.exchange + ':' + s.interval, { exchange: s.exchange, interval: s.interval });
+    if (!groups.size)
+      throw new CliUsageError('No saved dataset series match the selected filters.');
+    for (const { exchange, interval } of groups.values()) {
+      try {
+        const input: DcaAsset[] = [];
+        for (let i = 0; i < parsed.symbols.length; i++) {
+          const symbol = parsed.symbols[i];
+          const indices = manifest.series.flatMap((s, index) =>
+            s.exchange === exchange && s.interval === interval && s.symbol === symbol ? [index] : []);
+          if (indices.length !== 1)
+            throw new ValidationError('Expected one saved series for ' + symbol + ', found ' + indices.length + '.');
+          const s = manifest.series[indices[0]];
+          if (s.lastError) warn(exchange + ' ' + symbol + ': ' + s.lastError);
+          if (s.missingCandles) warn(exchange + ' ' + symbol + ': ' + s.missingCandles + ' missing candle(s).');
+          input.push(asset(symbol, await readCandleSeries(directory, indices[0]), i));
+        }
+        simulations.push(simulateDca(input, { ...parsed.options, frequency: v['--frequency'] !== undefined
+          ? parsed.options.frequency : interval === '1d' ? 'daily' : 'every' }));
+      } catch (error) {
+        errors.push({ exchange, interval, message: error instanceof Error ? error.message : String(error) });
+      }
+    }
+  } else {
+    await withAbortSignals(async signal => {
+      const interval = parsed.interval ?? '1d';
+      const end = parsed.range.end ??
+        Math.floor((parsed.options.now ?? Date.now()) / INTERVAL_MS[interval]) * INTERVAL_MS[interval];
+      const results = await Promise.all((parsed.exchanges ?? []).map(async exchange => {
+        try {
+          const input = await Promise.all(parsed.symbols.map(async (symbol, i) => {
+            const data = await fetchCandleRange({
+              exchange, symbol, quote: parsed.quote, interval,
+              timeoutMs: parsed.timeoutMs,
+              ...(parsed.range.start !== undefined ? { start: parsed.range.start } : { limit: parsed.limit }),
+              end, closedOnly: true, signal,
+            });
+            if (data.missingCandles)
+              warn(exchange + ' ' + symbol + ': ' + data.missingCandles + ' missing candle(s).');
+            return asset(symbol, data.candles, i);
+          }));
+          return simulateDca(input, parsed.options);
+        } catch (error) {
+          errors.push({ exchange, interval, message: error instanceof Error ? error.message : String(error) });
+          return null;
+        }
+      }));
+      if (signal.aborted) throw new Error('Interrupted');
+      for (const result of results) if (result) simulations.push(result);
+    });
+  }
+  for (const error of errors) warn(error.exchange + ' ' + error.interval + ': ' + error.message);
+  for (const s of simulations) {
+    const missing = s.skipped.filter(x => x.reason === 'missing candles').length;
+    if (missing) warn(s.exchange + ' ' + s.interval + ': skipped ' + missing + ' cycle(s) because candles were missing.');
+  }
+  if (!simulations.length || errors.length) process.exitCode = 1;
+  const output = formatDca(simulations, parsed.format, errors);
+  if (v['--out'] !== undefined) writeFileSync(v['--out'], output + '\n', { flag: 'wx' });
+  else console.log(output);
+}
+
 export async function runCli(argv: readonly string[]): Promise<void> {
   if (argv[0] === 'ask') {
     await runAsk(argv.slice(1));
@@ -1501,6 +1707,10 @@ export async function runCli(argv: readonly string[]): Promise<void> {
   }
   if (argv[0] === 'claude-skill') {
     await runClaudeSkill(argv.slice(1));
+    return;
+  }
+  if (argv[0] === 'dca') {
+    await runDca(argv.slice(1));
     return;
   }
   if (argv[0] === 'risk') {

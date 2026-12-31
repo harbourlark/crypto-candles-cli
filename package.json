@@ -32,6 +32,10 @@
       "types": "./dist/claude.d.ts",
       "import": "./dist/claude.js"
     },
+    "./dca": {
+      "types": "./dist/dca.d.ts",
+      "import": "./dist/dca.js"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {

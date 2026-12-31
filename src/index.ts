@@ -102,3 +102,6 @@ export type { PortfolioRiskAnalysis, PortfolioRiskAsset, PortfolioRiskOptions, R
 
 export { askClaudeAboutCandles, buildCandleQuestionPrompt, collectCandleQuestionContext, formatCandleQuestionResult, installClaudeCodeSkill, parseCandleQuestionAnswer } from './claude.js';
 export type { CandleQuestionContext, CandleQuestionFinding, CandleQuestionOptions, CandleQuestionResult, QuestionMarket } from './claude.js';
+
+export { DCA_FREQUENCIES, assertDcaFrequency, formatDca, resolveDcaOptions, simulateDca } from './dca.js';
+export type { DcaAsset, DcaFrequency, DcaOptions, DcaSimulation } from './dca.js';
