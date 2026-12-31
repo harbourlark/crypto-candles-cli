@@ -54,3 +54,4 @@ Public market and read-only account-state queries require no API keys or private
 - Siebly Docs: https://docs.siebly.com/
 - Siebly Docs llms.txt: https://docs.siebly.com/llms.txt
 - Siebly Website: https://siebly.io and https://siebly.com
+- crypto-candles patterns [symbol]: detect ten candlestick patterns and support and resistance levels across all 10 exchanges, from live candles or saved sync datasets; library export crypto-candles-cli/patterns.

@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+import { CANDLESTICK_PATTERNS, analyseCandlestickPatterns, collectCandlestickDetections, formatCandlestickDetections, isCandlestickPattern } from './patterns.js';
+import type { PatternAnalysis, PatternOptions } from './patterns.js';
+import { readCandleDataset, readCandleSeries } from './sync.js';
 import { BACKTEST_STRATEGIES, backtestCandles, backtestWarmup, formatBacktests, resolveBacktestOptions } from './backtest.js';
 import type { BacktestOptions, BacktestStrategy } from './backtest.js';
 import { realpathSync, readFileSync, writeFileSync } from 'node:fs';
@@ -53,6 +56,7 @@ Usage:
   crypto-candles stats [options]                 Same as --stats
   crypto-candles compare [symbol] [options]      Compare one symbol across exchanges
   crypto-candles sync <directory> [options]      Create or update a multi-market dataset
+  crypto-candles patterns [symbol] [options]     Detect candlestick patterns and price levels (see patterns --help)
   crypto-candles backtest [symbol] [options]     Backtest strategies (see backtest --help)
 
 Options:
@@ -922,7 +926,217 @@ async function runBacktest(argv: readonly string[]): Promise<void> {
   emit(output, v['--out'], 'backtest');
 }
 
+const PATTERNS_HELP = `Usage: crypto-candles patterns [symbol] [options]
+
+Detect candlestick patterns and support and resistance from closed candles.
+
+  -s, --symbol <base>       Base asset (default: BTC, or all symbols in a saved dataset)
+  -e, --exchange <name>     Exchange (default: hyperliquid)
+      --exchanges <list>    Comma-separated exchanges, or all for all 10
+  -q, --quote <quote>       Quote currency (default: USDT; USD on Coinbase/Kraken)
+  -i, --interval <tf>       1m, 5m, 15m, 1h, 4h or 1d (default: 1h, or all saved intervals)
+  -l, --limit <n>           Number of recent closed intervals, 1..500 (default: 150)
+      --start <time>        Inclusive start date or time
+      --end <time>          Exclusive end date or time
+      --dataset <dir>       Analyse a dataset saved by crypto-candles sync, without network requests
+      --pattern <list>      Comma-separated patterns (default: all)
+                            ${CANDLESTICK_PATTERNS.join(', ')}
+      --recent <n>          Report the latest n intervals (default: 12)
+      --swing <n>           Candles on each side of a swing, 1..20 (default: 3)
+      --tolerance <pct>     Percentage used to group price levels (default: 0.5)
+      --levels              Show support and resistance instead of candlestick patterns
+  -f, --format <fmt>        table, csv, json or ndjson (default: table)
+      --json                Shorthand for --format json
+  -o, --out <path>          Write output to a file
+  -t, --timeout <ms>        Per-request timeout
+  -h, --help                Show this help
+`;
+
+async function runPatterns(argv: readonly string[]): Promise<void> {
+  const mapping: Record<string, string> = {};
+  for (const name of [
+    '--exchange', '--exchanges', '--symbol', '--quote', '--interval', '--limit', '--start',
+    '--end', '--dataset', '--pattern', '--recent', '--swing', '--tolerance', '--timeout',
+    '--out', '--format',
+  ]) mapping[name] = name;
+  Object.assign(mapping, {
+    '-e': '--exchange', '-s': '--symbol', '-q': '--quote', '-i': '--interval',
+    '-l': '--limit', '-t': '--timeout', '-o': '--out', '-f': '--format',
+  });
+  const scanned = scanTokens(
+    argv, mapping,
+    { '-h': 'help', '--help': 'help', '--json': 'json', '--levels': 'levels' },
+    true,
+  );
+  if (scanned.booleans.has('help')) {
+    console.log(PATTERNS_HELP.trimEnd());
+    return;
+  }
+  const v = scanned.values;
+  if (scanned.positionals.length > 1)
+    throw new CliUsageError('Unexpected positional argument "' + scanned.positionals[1] + '".');
+  if (scanned.positionals.length && v['--symbol'] !== undefined)
+    throw new CliUsageError('Provide the symbol either positionally or with --symbol, not both.');
+  if (v['--exchange'] !== undefined && v['--exchanges'] !== undefined)
+    throw new CliUsageError('Use either --exchange or --exchanges, not both.');
+  const directory = v['--dataset'];
+  const showLevels = scanned.booleans.has('levels');
+  if (showLevels && v['--pattern'] !== undefined)
+    throw new CliUsageError('--pattern cannot be combined with --levels.');
+  if (directory !== undefined) {
+    for (const flag of ['--quote', '--limit', '--start', '--end', '--timeout'])
+      if (v[flag] !== undefined) throw new CliUsageError(flag + ' cannot be combined with --dataset.');
+  }
+  const numeric = (flag: string): number | undefined => {
+    const raw = v[flag];
+    if (raw === undefined) return undefined;
+    if (!/^(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)$/.test(raw))
+      throw new CliUsageError(flag + ' must be a non-negative number.');
+    return Number(raw);
+  };
+  const parsed = asUsage(() => {
+    const options: PatternOptions = {};
+    const recent = numeric('--recent');
+    const swing = numeric('--swing');
+    const tolerance = numeric('--tolerance');
+    if (recent !== undefined) options.recent = recent;
+    if (swing !== undefined) options.swing = swing;
+    if (tolerance !== undefined) options.tolerance = tolerance;
+    if (v['--pattern'] !== undefined && v['--pattern'] !== 'all') {
+      options.patterns = v['--pattern'].split(',').map((p) => {
+        const name = p.trim();
+        if (!isCandlestickPattern(name)) throw new CliUsageError('Unknown candlestick pattern "' + name + '".');
+        return name;
+      });
+    }
+    analyseCandlestickPatterns([], options);
+    options.now = Date.now();
+    let format: OutputFormat = assertOutputFormat(v['--format'] ?? 'table');
+    if (scanned.booleans.has('json')) {
+      if (v['--format'] !== undefined && format !== 'json')
+        throw new CliUsageError('--json cannot be combined with --format ' + format + '.');
+      format = 'json';
+    }
+    const exchangeRaw = v['--exchanges'] ?? v['--exchange'];
+    let exchanges: ExchangeId[] | undefined;
+    if (exchangeRaw !== undefined && exchangeRaw !== 'all') {
+      if (exchangeRaw.split(',').some((e) => !e.trim()))
+        throw new CliUsageError('Exchange list contains an empty value.');
+      exchanges = parseExchangeList(exchangeRaw);
+    } else if (exchangeRaw === 'all') exchanges = [...EXCHANGES];
+    const rawSymbol = scanned.positionals[0] ?? v['--symbol'];
+    const range = parseRange(v);
+    return {
+      options, format, range,
+      exchanges: exchanges ?? (directory === undefined ? ['hyperliquid' as ExchangeId] : undefined),
+      symbol: rawSymbol !== undefined ? assertAssetCode(rawSymbol, 'symbol') : directory === undefined ? 'BTC' : undefined,
+      interval: v['--interval'] !== undefined ? assertInterval(v['--interval']) : directory === undefined ? '1h' as CandleInterval : undefined,
+      quote: assertAssetCode(v['--quote'] ?? 'USDT', 'quote'),
+      limit: assertLimit(v['--limit'] ?? 150),
+      timeoutMs: assertTimeoutMs(v['--timeout']),
+    };
+  });
+
+  interface Item {
+    exchange: ExchangeId;
+    asset: string;
+    interval: CandleInterval;
+    analysis: PatternAnalysis;
+    warnings: string[];
+  }
+  const items: Item[] = [];
+  const errors: Array<{ exchange: ExchangeId; asset: string; interval: CandleInterval; message: string }> = [];
+  if (directory !== undefined) {
+    const manifest = await readCandleDataset(directory);
+    for (let index = 0; index < manifest.series.length; index++) {
+      const series = manifest.series[index];
+      if (parsed.exchanges && !parsed.exchanges.includes(series.exchange)) continue;
+      if (parsed.symbol !== undefined && parsed.symbol !== series.symbol) continue;
+      if (parsed.interval !== undefined && parsed.interval !== series.interval) continue;
+      try {
+        const candles = await readCandleSeries(directory, index);
+        const analysis = analyseCandlestickPatterns(candles, parsed.options);
+        const warnings: string[] = [];
+        if (series.lastError) warnings.push(series.lastError);
+        if (series.missingCandles) warnings.push(series.missingCandles + ' missing candle(s) in the saved dataset.');
+        items.push({ exchange: series.exchange, asset: series.symbol, interval: series.interval, analysis, warnings });
+      } catch (error) {
+        errors.push({
+          exchange: series.exchange, asset: series.symbol, interval: series.interval,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    if (!items.length && !errors.length) throw new ValidationError('No saved dataset series match the selected filters.');
+  } else {
+    await withAbortSignals(async (signal) => {
+      const asset = parsed.symbol ?? 'BTC';
+      const interval = parsed.interval ?? '1h';
+      const results = await Promise.all((parsed.exchanges ?? []).map(async (exchange) => {
+        try {
+          const data = await fetchCandleRange({
+            exchange, symbol: asset, quote: parsed.quote, interval,
+            timeoutMs: parsed.timeoutMs,
+            ...(parsed.range.start !== undefined ? { start: parsed.range.start } : { limit: parsed.limit }),
+            end: parsed.range.end ?? Math.floor((parsed.options.now ?? Date.now()) / INTERVAL_MS[interval]) * INTERVAL_MS[interval],
+            closedOnly: true, signal,
+          });
+          const analysis = analyseCandlestickPatterns(data.candles, parsed.options);
+          const warnings = data.missingCandles ? [data.missingCandles + ' missing candle(s) in the requested range.'] : [];
+          return { exchange, asset, interval, analysis, warnings };
+        } catch (error) {
+          errors.push({ exchange, asset, interval, message: error instanceof Error ? error.message : String(error) });
+          return null;
+        }
+      }));
+      if (signal.aborted) throw new Error('Interrupted');
+      for (const result of results) if (result) items.push(result);
+    });
+  }
+  for (const item of items)
+    for (const warning of item.warnings)
+      console.error('Warning: ' + item.exchange + ' ' + item.asset + ' ' + item.interval + ': ' + warning);
+  for (const error of errors)
+    console.error('Warning: ' + error.exchange + ' ' + error.asset + ' ' + error.interval + ': ' + error.message);
+  if (!items.some((item) => item.analysis.closedCandles > 0)) process.exitCode = 1;
+  else if (errors.length) process.exitCode = 1;
+
+  const detections = collectCandlestickDetections(items);
+  let output: string;
+  if (parsed.format === 'json') {
+    output = JSON.stringify(showLevels
+      ? { markets: items.map(({ analysis, ...item }) => ({ ...item, lastClosedCandle: analysis.lastClosedCandle, close: analysis.close, levels: analysis.levels })), errors }
+      : { markets: items, detections, errors }, null, 2);
+  } else if (showLevels) {
+    const rows = items.flatMap((item) => item.analysis.levels.map((level) => ({
+      exchange: item.exchange, asset: item.asset, interval: item.interval, ...level,
+    })));
+    const columns = ['exchange', 'asset', 'interval', 'kind', 'price', 'touches', 'distancePercent', 'lastTouch'];
+    const values = rows.map((r): Array<string | number> => [
+      r.exchange, r.asset, r.interval, r.kind, r.price, r.touches, r.distancePercent, r.lastTouch,
+    ]);
+    if (parsed.format === 'ndjson') output = rows.map((r) => JSON.stringify(r)).join('\n');
+    else if (parsed.format === 'csv') {
+      const quote = (value: string | number): string => {
+        let text = String(value);
+        if (typeof value === 'string' && /^[=+@\-\t\r]/.test(text)) text = "'" + text;
+        return /[",\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
+      };
+      output = [columns.join(','), ...values.map((r) => r.map(quote).join(','))].join('\n');
+    } else {
+      const table = [columns, ...values.map((r) => r.map((c, i) => typeof c === 'number' && (i === 4 || i === 6) ? String(Number(c.toPrecision(8))) : String(c)))];
+      const widths = columns.map((_, i) => Math.max(...table.map((r) => r[i].length)));
+      output = rows.length ? table.map((r) => r.map((c, i) => c.padEnd(widths[i])).join('  ').trimEnd()).join('\n') : 'No support or resistance levels found.';
+    }
+  } else output = formatCandlestickDetections(detections, parsed.format);
+  emit(output, v['--out'], showLevels ? 'price levels' : 'candlestick patterns');
+}
+
 export async function runCli(argv: readonly string[]): Promise<void> {
+  if (argv[0] === 'patterns') {
+    await runPatterns(argv.slice(1));
+    return;
+  }
   if (argv[0] === 'backtest') {
     await runBacktest(argv.slice(1));
     return;

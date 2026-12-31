@@ -81,3 +81,18 @@ export type {
   BacktestStrategy,
   BacktestTrade,
 } from './backtest.js';
+
+export {
+  CANDLESTICK_PATTERNS,
+  analyseCandlestickPatterns,
+  collectCandlestickDetections,
+  formatCandlestickDetections,
+  isCandlestickPattern,
+} from './patterns.js';
+export type {
+  CandlestickDetection,
+  CandlestickPattern,
+  PatternAnalysis,
+  PatternOptions,
+  PriceLevel,
+} from './patterns.js';

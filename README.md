@@ -221,6 +221,32 @@ const candles = await readCandleSeries('./btc-data', 0);
 console.log(dataset.format, candles.length);
 ```
 
+## Detect crypto candlestick patterns and support and resistance
+
+The `patterns` command analyses closed candles from any of the 10 exchanges. It detects doji, hammer, shooting star, bullish and bearish engulfing, morning star, evening star, three white soldiers, three black crows and inside bars.
+
+```sh
+crypto-candles patterns BTC --exchanges all --interval 1h
+crypto-candles patterns ETH --exchange hyperliquid --pattern doji,hammer,bullish-engulfing --recent 48 --format csv --out patterns.csv
+crypto-candles patterns BTC --exchange hyperliquid --levels
+crypto-candles patterns --dataset ./candles-data --format json
+```
+
+Use `--dataset` to analyse a directory created by `crypto-candles sync` without downloading data. Saved datasets retain their original symbols and intervals unless you filter them. Unfinished candles are excluded, and multi-candle patterns are not detected across gaps. The `otherExchanges` field lists exchanges where the same pattern occurred for the same asset and interval.
+
+In JSON output, each market includes its nearest support and resistance levels. Use `--levels` to print only those levels. `--swing` sets the number of candles on each side of a confirmed swing (default 3), and `--tolerance` sets the percentage used to group nearby levels (default 0.5). If an exchange fails, the command prints the remaining results and exits with code 1.
+
+```ts
+import { fetchCandleRange } from 'crypto-candles-cli';
+import { analyseCandlestickPatterns } from 'crypto-candles-cli/patterns';
+
+const data = await fetchCandleRange({ exchange: 'hyperliquid', symbol: 'BTC', interval: '1h', limit: 150, closedOnly: true });
+const { detections, levels } = analyseCandlestickPatterns(data.candles, { recent: 24 });
+console.log(detections, levels);
+```
+
+Patterns describe historical price movements and do not predict future prices.
+
 ## Backtest crypto trading strategies
 
 Simulate trading strategies on closed candles from Hyperliquid, Binance, Bybit, OKX, Bitget, KuCoin, Gate.io, Coinbase, Kraken or HTX. Backtests use public data, need no API keys and never place orders.

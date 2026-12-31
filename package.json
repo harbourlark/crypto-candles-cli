@@ -20,6 +20,10 @@
       "types": "./dist/backtest.d.ts",
       "import": "./dist/backtest.js"
     },
+    "./patterns": {
+      "types": "./dist/patterns.d.ts",
+      "import": "./dist/patterns.js"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {
