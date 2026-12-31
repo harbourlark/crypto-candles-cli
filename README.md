@@ -221,6 +221,35 @@ const candles = await readCandleSeries('./btc-data', 0);
 console.log(dataset.format, candles.length);
 ```
 
+## Calculate crypto portfolio risk
+
+The `risk` command calculates historical and parametric value at risk, expected shortfall, annualised volatility, maximum drawdown and the contribution of each asset to portfolio risk. It supports live public candles and saved datasets from all 10 exchanges.
+
+```sh
+crypto-candles risk BTC,ETH,SOL --exchanges all --weights 50,30,20 --capital 25000
+crypto-candles risk BTC,ETH --exchange hyperliquid --weights 1,-1 --confidence 0.99 --horizon 4 --json
+crypto-candles risk BTC,ETH,SOL --dataset ./candles-data --format csv --out risk.csv
+```
+
+Each exchange is analysed separately using the same portfolio. Negative weights represent short positions. Weights are divided by the sum of their absolute values. The analysis uses closed candles and skips returns across gaps. Stress scenarios and asset contributions are included in JSON and NDJSON output. If an exchange fails, the command prints the remaining results and exits with code 1.
+
+```ts
+import { fetchCandleRange } from 'crypto-candles-cli';
+import { analysePortfolioRisk } from 'crypto-candles-cli/risk';
+
+const end = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+const [btc, eth] = await Promise.all(['BTC', 'ETH'].map(symbol =>
+  fetchCandleRange({ exchange: 'hyperliquid', symbol, interval: '1h', limit: 168, end, closedOnly: true }),
+));
+const risk = analysePortfolioRisk([
+  { symbol: 'BTC', candles: btc.candles, weight: 70 },
+  { symbol: 'ETH', candles: eth.candles, weight: 30 },
+], { capital: 10000, confidence: 0.95, now: end });
+console.log(risk.historicalVaR, risk.historicalExpectedShortfall, risk.stress);
+```
+
+Risk estimates describe historical data and are not maximum possible losses. See the [crypto risk API guide](https://docs.siebly.com/hyperliquid/guides/crypto-risk-api.html) for the calculation method and a standalone multi-exchange program.
+
 ## Detect crypto candlestick patterns and support and resistance
 
 The `patterns` command analyses closed candles from any of the 10 exchanges. It detects doji, hammer, shooting star, bullish and bearish engulfing, morning star, evening star, three white soldiers, three black crows and inside bars.

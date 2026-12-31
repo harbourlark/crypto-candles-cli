@@ -24,6 +24,10 @@
       "types": "./dist/patterns.d.ts",
       "import": "./dist/patterns.js"
     },
+    "./risk": {
+      "types": "./dist/risk.d.ts",
+      "import": "./dist/risk.js"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {

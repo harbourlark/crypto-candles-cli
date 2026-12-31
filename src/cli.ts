@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { analysePortfolioRisk, resolvePortfolioRiskOptions } from './risk.js';
+import type { PortfolioRiskAnalysis, PortfolioRiskAsset, PortfolioRiskOptions } from './risk.js';
 import { CANDLESTICK_PATTERNS, analyseCandlestickPatterns, collectCandlestickDetections, formatCandlestickDetections, isCandlestickPattern } from './patterns.js';
 import type { PatternAnalysis, PatternOptions } from './patterns.js';
 import { readCandleDataset, readCandleSeries } from './sync.js';
@@ -56,6 +58,7 @@ Usage:
   crypto-candles stats [options]                 Same as --stats
   crypto-candles compare [symbol] [options]      Compare one symbol across exchanges
   crypto-candles sync <directory> [options]      Create or update a multi-market dataset
+  crypto-candles risk [symbols] [options]        Calculate portfolio VaR, expected shortfall and stress tests (see risk --help)
   crypto-candles patterns [symbol] [options]     Detect candlestick patterns and price levels (see patterns --help)
   crypto-candles backtest [symbol] [options]     Backtest strategies (see backtest --help)
 
@@ -1132,7 +1135,265 @@ async function runPatterns(argv: readonly string[]): Promise<void> {
   emit(output, v['--out'], showLevels ? 'price levels' : 'candlestick patterns');
 }
 
+const RISK_HELP = "Usage: crypto-candles risk [symbols] [options]\n\nCalculate portfolio value at risk, expected shortfall and stress scenarios.\n\n  -s, --symbol <list>       Comma-separated base assets (default: BTC,ETH,SOL, or all saved symbols)\n  -e, --exchange <name>     Exchange (default: hyperliquid)\n      --exchanges <list>    Comma-separated exchanges, or all for all 10\n  -q, --quote <quote>       Quote currency (default: USDT; USD on Coinbase/Kraken)\n  -i, --interval <tf>       1m, 5m, 15m, 1h, 4h or 1d (default: 1h, or all saved intervals)\n  -l, --limit <n>           Number of recent closed intervals, 21..500 (default: 168)\n      --start <time>        Inclusive start date or time\n      --end <time>          Exclusive end date or time\n      --dataset <dir>       Analyse a dataset saved by crypto-candles sync, without network requests\n      --weights <list>      Comma-separated relative weights; negative values are short positions\n      --capital <n>         Starting portfolio value (default: 10000)\n      --confidence <n>      0.9, 0.95, 0.975 or 0.99 (default: 0.95)\n      --horizon <n>         Holding period in candles, 1..30 (default: 1)\n  -f, --format <fmt>        table, csv, json or ndjson (default: table)\n      --json                Shorthand for --format json\n  -o, --out <path>          Write output to a file\n  -t, --timeout <ms>        Per-request timeout\n  -h, --help                Show this help";
+
+async function runRisk(argv: readonly string[]): Promise<void> {
+  const mapping: Record<string, string> = {};
+  for (const name of [
+    '--exchange', '--exchanges', '--symbol', '--quote', '--interval', '--limit', '--start',
+    '--end', '--dataset', '--weights', '--capital', '--confidence', '--horizon', '--timeout',
+    '--out', '--format',
+  ]) mapping[name] = name;
+  Object.assign(mapping, {
+    '-e': '--exchange', '-s': '--symbol', '-q': '--quote', '-i': '--interval',
+    '-l': '--limit', '-t': '--timeout', '-o': '--out', '-f': '--format',
+  });
+  // Allow short positions when the first weight is negative.
+  const tokens = [...argv];
+  for (let i = 0; i < tokens.length - 1; i++) {
+    if (tokens[i] === '--weights' && /^-\d/.test(tokens[i + 1])) {
+      tokens.splice(i, 2, '--weights=' + tokens[i + 1]);
+    }
+  }
+  const scanned = scanTokens(tokens, mapping, {
+    '-h': 'help', '--help': 'help', '--json': 'json',
+  }, true);
+  if (scanned.booleans.has('help')) {
+    console.log(RISK_HELP);
+    return;
+  }
+  const v = scanned.values;
+  if (scanned.positionals.length > 1)
+    throw new CliUsageError('Unexpected positional argument "' + scanned.positionals[1] + '".');
+  if (scanned.positionals.length && v['--symbol'] !== undefined)
+    throw new CliUsageError('Provide the symbols either positionally or with --symbol, not both.');
+  if (v['--exchange'] !== undefined && v['--exchanges'] !== undefined)
+    throw new CliUsageError('Use either --exchange or --exchanges, not both.');
+  const directory = v['--dataset'];
+  if (directory !== undefined) {
+    for (const flag of ['--quote', '--limit', '--start', '--end', '--timeout'])
+      if (v[flag] !== undefined)
+        throw new CliUsageError(flag + ' cannot be combined with --dataset.');
+  }
+  const number = (flag: string): number | undefined => {
+    const raw = v[flag];
+    if (raw === undefined) return undefined;
+    if (!raw.trim() || !Number.isFinite(Number(raw)))
+      throw new CliUsageError(flag + ' must be a finite number.');
+    return Number(raw);
+  };
+
+  const manifest = directory === undefined ? undefined : await readCandleDataset(directory);
+  const parsed = asUsage(() => {
+    const rawSymbol = scanned.positionals[0] ?? v['--symbol'] ??
+      (manifest ? [...new Set(manifest.series
+        .filter(series => {
+          const ex = v['--exchanges'] ?? v['--exchange'];
+          return (!ex || ex === 'all' || ex.split(',').map(x => x.trim()).includes(series.exchange)) &&
+            (!v['--interval'] || series.interval === v['--interval']);
+        })
+        .map(series => series.symbol))].join(',') : 'BTC,ETH,SOL');
+    const symbols = rawSymbol.split(',').map(x => assertAssetCode(x.trim(), 'symbol'));
+    if (!symbols.length || symbols.length > 12)
+      throw new CliUsageError('Choose between 1 and 12 portfolio assets.');
+    if (new Set(symbols).size !== symbols.length)
+      throw new CliUsageError('Portfolio assets must be unique.');
+
+    let weights: number[] | undefined;
+    if (v['--weights'] !== undefined) {
+      weights = v['--weights'].split(',').map(x => {
+        if (!x.trim() || !Number.isFinite(Number(x)))
+          throw new CliUsageError('--weights must contain comma-separated finite numbers.');
+        return Number(x);
+      });
+      if (weights.length !== symbols.length)
+        throw new CliUsageError('--weights must contain one weight for each asset.');
+      const gross = weights.reduce((sum, w) => sum + Math.abs(w), 0);
+      if (!Number.isFinite(gross) || gross === 0)
+        throw new CliUsageError('--weights must have a positive finite absolute sum.');
+    }
+    const options: PortfolioRiskOptions = { now: Date.now() };
+    const capital = number('--capital');
+    const confidence = number('--confidence');
+    const horizon = number('--horizon');
+    if (capital !== undefined) options.capital = capital;
+    if (confidence !== undefined) {
+      if (confidence !== 0.9 && confidence !== 0.95 && confidence !== 0.975 && confidence !== 0.99)
+        throw new CliUsageError('--confidence must be 0.9, 0.95, 0.975 or 0.99.');
+      options.confidence = confidence;
+    }
+    if (horizon !== undefined) options.horizon = horizon;
+    resolvePortfolioRiskOptions(options);
+
+    let format: OutputFormat = assertOutputFormat(v['--format'] ?? 'table');
+    if (scanned.booleans.has('json')) {
+      if (v['--format'] !== undefined && format !== 'json')
+        throw new CliUsageError('--json cannot be combined with --format ' + format + '.');
+      format = 'json';
+    }
+    const exchangeRaw = v['--exchanges'] ?? v['--exchange'];
+    let exchanges: ExchangeId[] | undefined;
+    if (exchangeRaw !== undefined && exchangeRaw !== 'all') {
+      if (exchangeRaw.split(',').some(e => !e.trim()))
+        throw new CliUsageError('Exchange list contains an empty value.');
+      exchanges = parseExchangeList(exchangeRaw);
+    } else if (exchangeRaw === 'all') exchanges = [...EXCHANGES];
+
+    const limit = assertLimit(v['--limit'] ?? 168);
+    const range = parseRange(v);
+    const h = options.horizon ?? 1;
+    if (directory === undefined && range.start === undefined &&
+        limit - 1 < (h === 1 ? 20 : Math.max(20, h + 9)))
+      throw new CliUsageError('--limit is too small for the selected holding period.');
+    return {
+      symbols, weights, options, format, range, limit,
+      exchanges: exchanges ?? (directory === undefined ? ['hyperliquid' as ExchangeId] : undefined),
+      interval: v['--interval'] !== undefined ? assertInterval(v['--interval']) :
+        directory === undefined ? '1h' as CandleInterval : undefined,
+      quote: assertAssetCode(v['--quote'] ?? 'USDT', 'quote'),
+      timeoutMs: assertTimeoutMs(v['--timeout']),
+    };
+  });
+
+  const portfolios: PortfolioRiskAnalysis[] = [];
+  const errors: Array<{ exchange: ExchangeId; interval: CandleInterval; message: string }> = [];
+  const warn = (message: string) => console.error('Warning: ' + message);
+  const assetInput = (symbol: string, candles: readonly Candle[], i: number): PortfolioRiskAsset => ({
+    symbol, candles,
+    ...(parsed.weights ? { weight: parsed.weights[i] } : {}),
+  });
+
+  if (manifest && directory !== undefined) {
+    const selected = manifest.series.filter(series =>
+      (!parsed.exchanges || parsed.exchanges.includes(series.exchange)) &&
+      (!parsed.interval || parsed.interval === series.interval) &&
+      parsed.symbols.includes(series.symbol));
+    const groups = new Map<string, { exchange: ExchangeId; interval: CandleInterval }>();
+    for (const series of selected)
+      groups.set(series.exchange + ':' + series.interval, {
+        exchange: series.exchange, interval: series.interval,
+      });
+    if (!groups.size)
+      throw new ValidationError('No saved dataset series match the selected filters.');
+    for (const { exchange, interval } of groups.values()) {
+      try {
+        const input: PortfolioRiskAsset[] = [];
+        for (let i = 0; i < parsed.symbols.length; i++) {
+          const symbol = parsed.symbols[i];
+          const indices = manifest.series.flatMap((series, index) =>
+            series.exchange === exchange && series.interval === interval && series.symbol === symbol
+              ? [index] : []);
+          if (indices.length !== 1)
+            throw new ValidationError('Expected one saved series for ' + symbol + ', found ' + indices.length + '.');
+          const series = manifest.series[indices[0]];
+          if (series.lastError) warn(exchange + ' ' + symbol + ': ' + series.lastError);
+          if (series.missingCandles) warn(exchange + ' ' + symbol + ': ' + series.missingCandles + ' missing candle(s).');
+          input.push(assetInput(symbol, await readCandleSeries(directory, indices[0]), i));
+        }
+        portfolios.push(analysePortfolioRisk(input, parsed.options));
+      } catch (error) {
+        errors.push({ exchange, interval, message: error instanceof Error ? error.message : String(error) });
+      }
+    }
+  } else {
+    await withAbortSignals(async signal => {
+      const interval = parsed.interval ?? '1h';
+      const end = parsed.range.end ??
+        Math.floor((parsed.options.now ?? Date.now()) / INTERVAL_MS[interval]) * INTERVAL_MS[interval];
+      const results = await Promise.all((parsed.exchanges ?? []).map(async exchange => {
+        try {
+          const input = await Promise.all(parsed.symbols.map(async (symbol, i) => {
+            const data = await fetchCandleRange({
+              exchange, symbol, quote: parsed.quote, interval,
+              timeoutMs: parsed.timeoutMs,
+              ...(parsed.range.start !== undefined
+                ? { start: parsed.range.start }
+                : { limit: parsed.limit }),
+              end, closedOnly: true, signal,
+            });
+            if (data.missingCandles)
+              warn(exchange + ' ' + symbol + ': ' + data.missingCandles + ' missing candle(s).');
+            return assetInput(symbol, data.candles, i);
+          }));
+          return analysePortfolioRisk(input, parsed.options);
+        } catch (error) {
+          errors.push({ exchange, interval, message: error instanceof Error ? error.message : String(error) });
+          return null;
+        }
+      }));
+      if (signal.aborted) throw new Error('Interrupted');
+      for (const result of results) if (result) portfolios.push(result);
+    });
+  }
+
+  for (const error of errors)
+    warn(error.exchange + ' ' + error.interval + ': ' + error.message);
+  for (const p of portfolios)
+    if (p.missingIntervals)
+      warn(p.exchange + ' ' + p.interval + ': ' + p.missingIntervals + ' gaps in aligned candles; returns across gaps were skipped.');
+  if (!portfolios.length || errors.length) process.exitCode = 1;
+
+  type Row = Record<string, string | number | null>;
+  const rows: Row[] = portfolios.map(p => ({
+    exchange: p.exchange,
+    interval: p.interval,
+    to: p.to,
+    capital: p.capital,
+    confidence: p.confidence,
+    horizon: p.horizon,
+    observations: p.observations,
+    historicalVaR: p.historicalVaR,
+    historicalExpectedShortfall: p.historicalExpectedShortfall,
+    parametricVaR: p.parametricVaR,
+    parametricExpectedShortfall: p.parametricExpectedShortfall,
+    annualisedVolatilityPercent: p.annualisedVolatilityPercent,
+    maxDrawdownPercent: p.maxDrawdownPercent,
+  }));
+  let output: string;
+  if (parsed.format === 'json') output = JSON.stringify({ portfolios, errors }, null, 2);
+  else if (parsed.format === 'ndjson')
+    output = portfolios.map(p => JSON.stringify(p)).join('\n');
+  else {
+    const columns = [
+      'exchange', 'interval', 'to', 'capital', 'confidence', 'horizon', 'observations',
+      'historicalVaR', 'historicalExpectedShortfall', 'parametricVaR',
+      'parametricExpectedShortfall', 'annualisedVolatilityPercent', 'maxDrawdownPercent',
+    ];
+    if (parsed.format === 'csv') {
+      const quote = (value: string | number | null): string => {
+        if (value === null) return '';
+        const text = String(value);
+        return /[",\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
+      };
+      output = [columns.join(','), ...rows.map(r => columns.map(c => quote(r[c])).join(','))].join('\n');
+    } else {
+      const shown = [
+        ['exchange', 'Exchange'], ['interval', 'Interval'],
+        ['historicalVaR', 'VaR'], ['historicalExpectedShortfall', 'Expected shortfall'],
+        ['parametricVaR', 'Normal VaR'], ['annualisedVolatilityPercent', 'Volatility %'],
+        ['maxDrawdownPercent', 'Max drawdown %'],
+      ];
+      const table = [
+        shown.map(c => c[1]),
+        ...rows.map(r => shown.map(([key]) => {
+          const value = r[key];
+          return typeof value === 'number' ? value.toFixed(2) : String(value ?? '');
+        })),
+      ];
+      const widths = shown.map((_, i) => Math.max(...table.map(r => r[i].length)));
+      output = rows.length
+        ? table.map(r => r.map((c, i) => c.padEnd(widths[i])).join('  ').trimEnd()).join('\n')
+        : 'No portfolio risk results.';
+    }
+  }
+  emit(output, v['--out'], 'portfolio risk');
+}
+
 export async function runCli(argv: readonly string[]): Promise<void> {
+  if (argv[0] === 'risk') {
+    await runRisk(argv.slice(1));
+    return;
+  }
   if (argv[0] === 'patterns') {
     await runPatterns(argv.slice(1));
     return;

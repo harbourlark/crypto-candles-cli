@@ -96,3 +96,6 @@ export type {
   PatternOptions,
   PriceLevel,
 } from './patterns.js';
+
+export { analysePortfolioRisk, resolvePortfolioRiskOptions } from './risk.js';
+export type { PortfolioRiskAnalysis, PortfolioRiskAsset, PortfolioRiskOptions, RiskConfidence } from './risk.js';

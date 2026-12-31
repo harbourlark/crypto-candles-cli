@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added `crypto-candles risk` and `analysePortfolioRisk()` for multi-asset value at risk, expected shortfall, risk contributions and stress scenarios across all 10 exchanges.
+
 - Added `crypto-candles patterns` and `analyseCandlestickPatterns()` to detect ten candlestick patterns and find support and resistance in live candles or saved datasets from all 10 exchanges.
 
 - Added `crypto-candles backtest` and `backtestCandles()` to simulate moving average, RSI, breakout and buy-and-hold strategies on closed candles from all 10 exchanges, with trading costs, stop losses and trade and equity exports.
