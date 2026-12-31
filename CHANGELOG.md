@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added `crypto-candles grid` and library exports for arithmetic and geometric grid simulations, with optional grid resets, across all 10 exchanges.
+
 - Added `crypto-candles rebalance` and library exports for scheduled and drift-based portfolio rebalancing simulations across all 10 exchanges.
 
 - Added `crypto-candles dca` and library exports for simulating recurring purchases from live candles or saved datasets across all 10 exchanges.

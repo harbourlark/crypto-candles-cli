@@ -108,3 +108,6 @@ export type { DcaAsset, DcaFrequency, DcaOptions, DcaSimulation } from './dca.js
 
 export { REBALANCE_FREQUENCIES, assertRebalanceFrequency, formatRebalancing, resolveRebalanceOptions, simulateRebalancing } from './rebalance.js';
 export type { RebalanceAsset, RebalanceFrequency, RebalanceOptions, RebalanceSimulation, RebalanceTrade } from './rebalance.js';
+
+export { formatGrid, resolveGridOptions, simulateGrid } from './grid.js';
+export type { GridAsset, GridOptions, GridSimulation, GridTrade } from './grid.js';

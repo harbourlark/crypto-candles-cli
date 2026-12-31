@@ -221,6 +221,29 @@ const candles = await readCandleSeries('./btc-data', 0);
 console.log(dataset.format, candles.length);
 ```
 
+## Simulate crypto grid trading
+
+The `grid` command simulates grid trading on live candles or a dataset saved by `crypto-candles sync`. It supports Hyperliquid, Binance, Bybit, OKX, Bitget, KuCoin, Gate.io, Coinbase, Kraken and HTX. No API key is required and no orders are placed.
+
+```sh
+crypto-candles grid BTC,ETH --exchanges all --interval 1h --limit 168 --range 5 --intervals 10
+crypto-candles grid BTC --exchange hyperliquid --spacing geometric --outside reset --json
+crypto-candles grid --dataset ./candles-data --range 20 --format csv --out grid.csv
+```
+
+Each exchange has a separate budget, divided equally between the selected assets. Each asset gets a grid centred on its first closed candle's opening price. A purchase is followed by a pending sale at the next level above, and a sale by a pending purchase at the next level below. Use `--outside reset` to sell simulated holdings and create a new grid when a candle closes outside the current range. The default, `--outside hold`, keeps the original grid.
+
+The simulation assumes that touched grid orders fill completely at their grid prices. It excludes trading costs and liquidity limits. By default, each candle is processed from open to low, then high and close; `--path up` processes the high before the low. If candles are missing, the command warns and follows the price change between the available candles.
+
+```ts
+import { fetchCandles } from 'crypto-candles-cli';
+import { simulateGrid } from 'crypto-candles-cli/grid';
+
+const btc = await fetchCandles({ exchange: 'hyperliquid', symbol: 'BTC', interval: '1h', limit: 168, closedOnly: true });
+const result = simulateGrid([{ symbol: 'BTC', candles: btc }], { budget: 10000, range: 5, spacing: 'geometric' });
+console.log(result.value, result.assets[0].pendingOrders);
+```
+
 ## Simulate crypto portfolio rebalancing
 
 The `rebalance` command simulates periodic and drift-based portfolio rebalancing on live candles or a dataset saved by `crypto-candles sync`. It supports Hyperliquid, Binance, Bybit, OKX, Bitget, KuCoin, Gate.io, Coinbase, Kraken and HTX. No API key is required and no orders are placed.
