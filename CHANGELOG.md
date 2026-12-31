@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added `crypto-candles rebalance` and library exports for scheduled and drift-based portfolio rebalancing simulations across all 10 exchanges.
+
 - Added `crypto-candles dca` and library exports for simulating recurring purchases from live candles or saved datasets across all 10 exchanges.
 
 - Added `crypto-candles ask`, library exports and `crypto-candles claude-skill` for analysing live or saved candles with Claude Code.

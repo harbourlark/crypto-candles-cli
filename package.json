@@ -36,6 +36,10 @@
       "types": "./dist/dca.d.ts",
       "import": "./dist/dca.js"
     },
+    "./rebalance": {
+      "types": "./dist/rebalance.d.ts",
+      "import": "./dist/rebalance.js"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {

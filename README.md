@@ -221,6 +221,33 @@ const candles = await readCandleSeries('./btc-data', 0);
 console.log(dataset.format, candles.length);
 ```
 
+## Simulate crypto portfolio rebalancing
+
+The `rebalance` command simulates periodic and drift-based portfolio rebalancing on live candles or a dataset saved by `crypto-candles sync`. It supports Hyperliquid, Binance, Bybit, OKX, Bitget, KuCoin, Gate.io, Coinbase, Kraken and HTX. No API key is required and no orders are placed.
+
+```sh
+crypto-candles rebalance BTC,ETH,SOL --exchanges all --weights 60,30,10 --frequency weekly --limit 90
+crypto-candles rebalance BTC,ETH --exchange hyperliquid --frequency threshold --threshold 5 --cash-percent 10 --json
+crypto-candles rebalance --dataset ./candles-data --frequency monthly --format csv --out rebalancing.csv
+```
+
+The simulation starts at the first common closed candle, dividing the initial capital according to the target weights. Scheduled rebalancing uses the opening prices of later candles. Weekly rebalancing occurs on Mondays and monthly rebalancing on the first day of the month, both at 00:00 UTC. Add `--threshold` to a schedule to rebalance only when an asset or cash allocation has drifted by at least that many percentage points. With `--frequency threshold`, every candle is checked and the default threshold is 5 percentage points.
+
+The final table shows the adjustments needed to restore target weights at the last common closing price. JSON output also includes simulated trades and a comparison with holding the initial portfolio. Each exchange is simulated separately in its own quote currency. Calculations exclude trading costs and slippage. Hyperliquid and HTX use perpetual market prices; funding and margin are not modelled. Turnover is half the total value of all simulated asset purchases and sales.
+
+```ts
+import { fetchCandles } from 'crypto-candles-cli';
+import { simulateRebalancing } from 'crypto-candles-cli/rebalance';
+
+const btc = await fetchCandles({ exchange: 'hyperliquid', symbol: 'BTC', interval: '1d', limit: 90, closedOnly: true });
+const eth = await fetchCandles({ exchange: 'hyperliquid', symbol: 'ETH', interval: '1d', limit: 90, closedOnly: true });
+const result = simulateRebalancing([
+  { symbol: 'BTC', candles: btc, weight: 70 },
+  { symbol: 'ETH', candles: eth, weight: 30 },
+], { frequency: 'weekly', budget: 10000 });
+console.log(result.value, result.holdings);
+```
+
 ## Simulate crypto DCA recurring purchases
 
 The `dca` command simulates dollar-cost averaging on live candles or a dataset saved by `crypto-candles sync`. It supports Hyperliquid, Binance, Bybit, OKX, Bitget, KuCoin, Gate.io, Coinbase, Kraken and HTX. No API key is required and no orders are placed.
