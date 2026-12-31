@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added `crypto-candles ask`, library exports and `crypto-candles claude-skill` for analysing live or saved candles with Claude Code.
+
 - Added `crypto-candles risk` and `analysePortfolioRisk()` for multi-asset value at risk, expected shortfall, risk contributions and stress scenarios across all 10 exchanges.
 
 - Added `crypto-candles patterns` and `analyseCandlestickPatterns()` to detect ten candlestick patterns and find support and resistance in live candles or saved datasets from all 10 exchanges.

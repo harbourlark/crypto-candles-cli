@@ -28,6 +28,10 @@
       "types": "./dist/risk.d.ts",
       "import": "./dist/risk.js"
     },
+    "./claude": {
+      "types": "./dist/claude.d.ts",
+      "import": "./dist/claude.js"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {

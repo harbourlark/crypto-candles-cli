@@ -221,6 +221,39 @@ const candles = await readCandleSeries('./btc-data', 0);
 console.log(dataset.format, candles.length);
 ```
 
+## Ask Claude Code about crypto candles
+
+The `ask` command sends a question and a summary of live or saved candles from any of the 10 exchanges to [Claude Code](https://code.claude.com/docs/en/overview). The answer includes findings that cite the supplied market data. Claude runs without built-in tools or MCP tools; exchange credentials in the environment are not passed to the process.
+
+```sh
+crypto-candles ask "Which exchange had the largest Bitcoin drawdown?" --exchanges all --symbol BTC
+crypto-candles ask "Compare Bitcoin and Ethereum" --symbol BTC,ETH --exchange hyperliquid --json
+crypto-candles ask "What changed in this dataset?" --dataset ./candles-data --symbol BTC --json --out answer.json
+crypto-candles ask "Describe these markets" --exchanges all --prompt-only
+crypto-candles claude-skill .
+```
+
+Install and sign in to Claude Code before asking questions. Calls use your Claude account or API allowance. `--prompt-only` prepares the market data locally without calling Claude or requiring Claude Code. Saved datasets from `crypto-candles sync` need no exchange requests. On Windows, use Windows Subsystem for Linux or a native Claude Code executable.
+
+If an exchange fails, the command uses the remaining markets, reports the failure and exits with code 1. Answers that cite a market not included in the supplied data are rejected. Check generated answers against the underlying data.
+
+The `claude-skill` command creates `.claude/skills/crypto-candles/SKILL.md` in the chosen directory, enabling Claude Code to use this CLI during interactive sessions. It does not overwrite an existing skill.
+
+```ts
+import { collectCandleQuestionContext, askClaudeAboutCandles } from 'crypto-candles-cli/claude';
+
+const context = await collectCandleQuestionContext({
+  question: 'How did Bitcoin change over the last two days?',
+  exchanges: ['hyperliquid', 'binance'],
+  symbols: ['BTC'],
+  limit: 48,
+});
+const result = await askClaudeAboutCandles(context);
+console.log(result.answer, result.findings);
+```
+
+See the [Claude Code trading bot guide](https://docs.siebly.com/hyperliquid/guides/claude-code-crypto-trading-bot.html) for a paper trading project built with Claude Code. Find more about the underlying SDKs on [Siebly](https://siebly.io/) and [Siebly.com](https://siebly.com/).
+
 ## Calculate crypto portfolio risk
 
 The `risk` command calculates historical and parametric value at risk, expected shortfall, annualised volatility, maximum drawdown and the contribution of each asset to portfolio risk. It supports live public candles and saved datasets from all 10 exchanges.

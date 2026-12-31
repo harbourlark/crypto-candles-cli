@@ -99,3 +99,6 @@ export type {
 
 export { analysePortfolioRisk, resolvePortfolioRiskOptions } from './risk.js';
 export type { PortfolioRiskAnalysis, PortfolioRiskAsset, PortfolioRiskOptions, RiskConfidence } from './risk.js';
+
+export { askClaudeAboutCandles, buildCandleQuestionPrompt, collectCandleQuestionContext, formatCandleQuestionResult, installClaudeCodeSkill, parseCandleQuestionAnswer } from './claude.js';
+export type { CandleQuestionContext, CandleQuestionFinding, CandleQuestionOptions, CandleQuestionResult, QuestionMarket } from './claude.js';

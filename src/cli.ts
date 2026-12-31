@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+import { askClaudeAboutCandles, collectCandleQuestionContext, formatCandleQuestionResult, installClaudeCodeSkill } from './claude.js';
+import type { CandleQuestionContext, CandleQuestionOptions } from './claude.js';
+import { existsSync } from 'node:fs';
 import { analysePortfolioRisk, resolvePortfolioRiskOptions } from './risk.js';
 import type { PortfolioRiskAnalysis, PortfolioRiskAsset, PortfolioRiskOptions } from './risk.js';
 import { CANDLESTICK_PATTERNS, analyseCandlestickPatterns, collectCandlestickDetections, formatCandlestickDetections, isCandlestickPattern } from './patterns.js';
@@ -58,6 +61,8 @@ Usage:
   crypto-candles stats [options]                 Same as --stats
   crypto-candles compare [symbol] [options]      Compare one symbol across exchanges
   crypto-candles sync <directory> [options]      Create or update a multi-market dataset
+  crypto-candles ask <question> [options]    Ask Claude Code about live or saved candles (see ask --help)
+  crypto-candles claude-skill [directory]    Install a crypto candles skill for Claude Code
   crypto-candles risk [symbols] [options]        Calculate portfolio VaR, expected shortfall and stress tests (see risk --help)
   crypto-candles patterns [symbol] [options]     Detect candlestick patterns and price levels (see patterns --help)
   crypto-candles backtest [symbol] [options]     Backtest strategies (see backtest --help)
@@ -1389,7 +1394,115 @@ async function runRisk(argv: readonly string[]): Promise<void> {
   emit(output, v['--out'], 'portfolio risk');
 }
 
+
+const ASK_HELP = [
+  'Usage: crypto-candles ask <question> [options]',
+  '       crypto-candles claude-skill [directory]',
+  '',
+  'Ask Claude Code a question about live or saved crypto candles. Requires Claude Code and sign-in.',
+  '',
+  '  -s, --symbol <list>      Comma-separated base assets (default: BTC, or all saved symbols)',
+  '  -e, --exchange <name>    Exchange (default: hyperliquid)',
+  '      --exchanges <list>   Comma-separated exchanges, or all for all 10',
+  '  -q, --quote <quote>      Quote currency (default: USDT; USD on Coinbase/Kraken)',
+  '  -i, --interval <tf>      1m, 5m, 15m, 1h, 4h or 1d (default: 1h, or all saved intervals)',
+  '  -l, --limit <n>          Number of recent closed intervals, 1..500 (default: 168)',
+  '      --dataset <dir>      Read a dataset saved by crypto-candles sync',
+  '      --prompt-only        Print the prepared market context as JSON without calling Claude',
+  '  -f, --format <fmt>       text or json (default: text)',
+  '      --json               Shorthand for --format json',
+  '  -o, --out <path>         Write output to a new file',
+  '  -t, --timeout <ms>       Per-request exchange timeout',
+  '  -h, --help               Show this help',
+].join('\n');
+
+async function runAsk(argv: readonly string[]): Promise<void> {
+  const mapping: Record<string, string> = {};
+  for (const name of [
+    '--exchange', '--exchanges', '--symbol', '--quote', '--interval', '--limit',
+    '--dataset', '--timeout', '--out', '--format',
+  ]) mapping[name] = name;
+  Object.assign(mapping, {
+    '-e': '--exchange', '-s': '--symbol', '-q': '--quote', '-i': '--interval',
+    '-l': '--limit', '-t': '--timeout', '-o': '--out', '-f': '--format',
+  });
+  const scanned = scanTokens(argv, mapping, {
+    '-h': 'help', '--help': 'help', '--json': 'json', '--prompt-only': 'prompt-only',
+  }, true);
+  if (scanned.booleans.has('help')) {
+    console.log(ASK_HELP);
+    return;
+  }
+  const v = scanned.values;
+  if (scanned.positionals.length !== 1)
+    throw new CliUsageError('Provide one quoted question. Run crypto-candles ask --help.');
+  if (v['--exchange'] !== undefined && v['--exchanges'] !== undefined)
+    throw new CliUsageError('Use either --exchange or --exchanges, not both.');
+  const options: CandleQuestionOptions = { question: scanned.positionals[0] };
+  const ex = v['--exchanges'] ?? v['--exchange'];
+  if (ex !== undefined) options.exchanges = ex === 'all'
+    ? [...EXCHANGES]
+    : ex.split(',').map(e => asUsage(() => assertExchange(e)));
+  if (v['--symbol'] !== undefined)
+    options.symbols = v['--symbol'].split(',').map(s => asUsage(() => assertAssetCode(s.trim(), 'symbol')));
+  if (v['--interval'] !== undefined) options.interval = asUsage(() => assertInterval(v['--interval']));
+  if (v['--limit'] !== undefined) options.limit = asUsage(() => assertLimit(v['--limit']));
+  if (v['--timeout'] !== undefined) options.timeoutMs = asUsage(() => assertTimeoutMs(v['--timeout']));
+  if (v['--quote'] !== undefined) options.quote = asUsage(() => assertAssetCode(v['--quote'], 'quote'));
+  if (v['--dataset'] !== undefined) options.dataset = v['--dataset'];
+  const promptOnly = scanned.booleans.has('prompt-only');
+  const format = v['--format'] ?? (scanned.booleans.has('json') || promptOnly ? 'json' : 'text');
+  if (!['text', 'json'].includes(format))
+    throw new CliUsageError('--format must be text or json for ask.');
+  if (scanned.booleans.has('json') && format !== 'json')
+    throw new CliUsageError('--json cannot be combined with --format ' + format + '.');
+  if (promptOnly && format !== 'json')
+    throw new CliUsageError('--prompt-only outputs JSON.');
+  const out = v['--out'];
+  if (out !== undefined && existsSync(out))
+    throw new CliUsageError('Output file already exists: ' + out);
+
+  let context: CandleQuestionContext;
+  try {
+    context = await collectCandleQuestionContext(options);
+  } catch (error) {
+    if (error instanceof ValidationError) throw new CliUsageError(error.message);
+    throw error;
+  }
+  let content: string;
+  if (promptOnly) content = JSON.stringify(context, null, 2) + '\n';
+  else {
+    const result = await askClaudeAboutCandles(context);
+    content = format === 'json'
+      ? JSON.stringify(result, null, 2) + '\n'
+      : formatCandleQuestionResult(result);
+  }
+  if (out !== undefined) writeFileSync(out, content, { flag: 'wx' });
+  else process.stdout.write(content);
+  for (const e of context.errors)
+    console.error('Warning: ' + e.exchange + ' ' + e.symbol + ': ' + e.message);
+  if (context.errors.length) process.exitCode = 1;
+}
+
+async function runClaudeSkill(argv: readonly string[]): Promise<void> {
+  if (argv.length === 1 && (argv[0] === '--help' || argv[0] === '-h')) {
+    console.log('Usage: crypto-candles claude-skill [directory]\n\nCreate .claude/skills/crypto-candles/SKILL.md without overwriting an existing skill.');
+    return;
+  }
+  if (argv.length > 1 || argv.some(a => a.startsWith('-')))
+    throw new CliUsageError('Usage: crypto-candles claude-skill [directory]');
+  console.log('Created ' + await installClaudeCodeSkill(argv[0] ?? '.'));
+}
+
 export async function runCli(argv: readonly string[]): Promise<void> {
+  if (argv[0] === 'ask') {
+    await runAsk(argv.slice(1));
+    return;
+  }
+  if (argv[0] === 'claude-skill') {
+    await runClaudeSkill(argv.slice(1));
+    return;
+  }
   if (argv[0] === 'risk') {
     await runRisk(argv.slice(1));
     return;
